@@ -1,0 +1,1222 @@
+"""Dockable Theme Organizer widget shared by the Main Window and Print Layout Designers."""
+
+from __future__ import annotations
+
+from typing import Optional
+
+from qgis.PyQt.QtCore import QSize, Qt, QTimer
+from qgis.PyQt.QtWidgets import (
+    QAbstractItemView,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QHBoxLayout,
+    QHeaderView,
+    QInputDialog,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMenu,
+    QMessageBox,
+    QPushButton,
+    QToolBar,
+    QToolButton,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QVBoxLayout,
+    QWidget,
+)
+from qgis.core import QgsApplication, QgsIconUtils, QgsLayout, QgsLayoutItemMap, QgsLayoutItemRegistry, QgsProject
+from qgis.gui import QgsCollapsibleGroupBox, QgsFilterLineEdit, QgsLayoutItemComboBox
+
+from . import layout_links, theme_model
+from .qt_compat import QAction, exec_compat, is_deleted, qt_enum
+
+_ROLE_KIND = qt_enum(Qt, "ItemDataRole", "UserRole")
+_ROLE_ID = _ROLE_KIND + 1
+_NO_THEME_LABEL = "(Follows main map canvas)"
+
+
+def _theme_icon(name: str, fallback: str = "mActionShowAllLayers.svg"):
+    icon = QgsApplication.getThemeIcon(name)
+    if icon is not None and not icon.isNull():
+        return icon
+    return QgsApplication.getThemeIcon(fallback)
+
+
+class ThemeOrganizerWidget(QWidget):
+    """Manage Map Themes, per-layer named styles, bulk visibility, and Layout bindings offline."""
+
+    def __init__(
+        self,
+        mode: str = "main",
+        iface=None,
+        designer=None,
+        layout: Optional[QgsLayout] = None,
+        project: Optional[QgsProject] = None,
+        parent: Optional[QWidget] = None,
+    ) -> None:
+        super().__init__(parent)
+        if mode not in ("main", "layout"):
+            raise ValueError(f"Unsupported mode: {mode}")
+
+        self.mode = mode
+        self.iface = iface
+        self.designer = designer
+        self._layout = layout or (designer.layout() if designer is not None else None)
+        self._project = project or (
+            self._layout.project()
+            if self._layout is not None and self._layout.project() is not None
+            else QgsProject.instance()
+        )
+        self._disposed = False
+        self._reloading = False
+        self._selected_theme = ""
+        self._expanded_groups: dict[tuple[str, ...], bool] = {}
+        self._style_mgr_conns: list[tuple[object, object, object]] = []
+        self._project_conns: list[tuple[object, object]] = []
+
+        self._reload_timer = QTimer(self)
+        self._reload_timer.setSingleShot(True)
+        self._reload_timer.setInterval(80)
+        self._reload_timer.timeout.connect(self.reload_all)
+
+        self._build_ui()
+        self._connect_signals()
+        self.reload_all()
+        if self.mode == "layout":
+            self._sync_from_selected_layout_item()
+
+    # ------------------------------------------------------------------
+    # UI helpers
+    # ------------------------------------------------------------------
+
+    def _icon_size(self) -> QSize:
+        if self.iface is not None and hasattr(self.iface, "iconSize"):
+            try:
+                sz = self.iface.iconSize()
+                if sz.isValid():
+                    return sz
+            except Exception:
+                pass
+        return QSize(16, 16)
+
+    def _make_toolbar(self) -> QToolBar:
+        bar = QToolBar(self)
+        bar.setMovable(False)
+        bar.setFloatable(False)
+        bar.setIconSize(self._icon_size())
+        bar.setStyleSheet("QToolBar { border: 0px; spacing: 2px; padding: 0px; }")
+        return bar
+
+    def _make_icon_btn(
+        self,
+        icon_name: str,
+        text: str,
+        tooltip: str,
+        slot=None,
+        *,
+        text_beside_icon: bool = False,
+    ) -> QToolButton:
+        btn = QToolButton(self)
+        btn.setAutoRaise(True)
+        btn.setIconSize(self._icon_size())
+        icon = _theme_icon(icon_name)
+        if not icon.isNull():
+            btn.setIcon(icon)
+        btn.setText(text)
+        btn.setToolTip(tooltip)
+        if text_beside_icon or icon.isNull():
+            btn.setToolButtonStyle(qt_enum(Qt, "ToolButtonStyle", "ToolButtonTextBesideIcon"))
+        if slot is not None:
+            btn.clicked.connect(slot)
+        return btn
+
+    # ------------------------------------------------------------------
+    # UI setup
+    # ------------------------------------------------------------------
+
+    def _build_ui(self) -> None:
+        root = QVBoxLayout(self)
+        root.setContentsMargins(6, 6, 6, 6)
+        root.setSpacing(5)
+
+        self.map_combo: Optional[QgsLayoutItemComboBox] = None
+        self.frame_theme_combo: Optional[QComboBox] = None
+        self.new_for_frame_btn: Optional[QToolButton] = None
+
+        if self.mode == "layout":
+            frame_box = QgsCollapsibleGroupBox("Active Layout Map Frame", self)
+            frame_layout = QVBoxLayout(frame_box)
+            frame_layout.setContentsMargins(6, 6, 6, 6)
+            frame_layout.setSpacing(4)
+
+            row1 = QHBoxLayout()
+            row1.setSpacing(4)
+            row1.addWidget(QLabel("Map:"))
+            self.map_combo = QgsLayoutItemComboBox(frame_box)
+            self.map_combo.setCurrentLayout(self._layout)
+            self.map_combo.setItemType(qt_enum(QgsLayoutItemRegistry, "ItemType", "LayoutMap"))
+            self.map_combo.setAllowEmptyItem(False)
+            row1.addWidget(self.map_combo, 1)
+            frame_layout.addLayout(row1)
+
+            row2 = QHBoxLayout()
+            row2.setSpacing(4)
+            row2.addWidget(QLabel("Uses theme:"))
+            self.frame_theme_combo = QComboBox(frame_box)
+            self.frame_theme_combo.setToolTip("Assign a Map Theme to this layout map frame")
+            row2.addWidget(self.frame_theme_combo, 1)
+            self.new_for_frame_btn = self._make_icon_btn(
+                "mActionAdd.svg",
+                "New",
+                "Create a new theme from the main canvas and assign it to this map frame",
+                self._create_theme_for_active_map,
+                text_beside_icon=True,
+            )
+            row2.addWidget(self.new_for_frame_btn)
+            frame_layout.addLayout(row2)
+            root.addWidget(frame_box)
+
+        # Theme selector + icon toolbar
+        theme_row = QHBoxLayout()
+        theme_row.setSpacing(3)
+        theme_row.addWidget(QLabel("Theme:"))
+        self.theme_combo = QComboBox(self)
+        self.theme_combo.setMinimumWidth(110)
+        self.theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
+        theme_row.addWidget(self.theme_combo, 1)
+
+        self.new_btn = self._make_icon_btn("mActionAdd.svg", "New", "Create a new Map Theme")
+        self.new_btn.setPopupMode(qt_enum(QToolButton, "ToolButtonPopupMode", "InstantPopup"))
+        new_menu = QMenu(self.new_btn)
+        act_canvas = QAction(_theme_icon("mActionShowAllLayers.svg"), "From Current Canvas…", new_menu)
+        act_canvas.triggered.connect(lambda: self._create_theme(blank=False))
+        act_blank = QAction(_theme_icon("mActionHideAllLayers.svg"), "Blank Theme…", new_menu)
+        act_blank.triggered.connect(lambda: self._create_theme(blank=True))
+        new_menu.addAction(act_canvas)
+        new_menu.addAction(act_blank)
+        self.new_btn.setMenu(new_menu)
+
+        self.dup_btn = self._make_icon_btn(
+            "mActionDuplicateLayout.svg", "Duplicate", "Duplicate the selected Map Theme", self._duplicate_theme
+        )
+        self.rename_btn = self._make_icon_btn(
+            "mActionEditTable.svg", "Rename", "Rename the selected Map Theme", self._rename_theme
+        )
+        self.del_btn = self._make_icon_btn(
+            "mActionDeleteSelected.svg", "Delete", "Delete the selected Map Theme", self._delete_theme
+        )
+        self.refresh_btn = self._make_icon_btn(
+            "mActionRefresh.svg", "Refresh", "Reload themes, layers, and layouts", self.reload_all
+        )
+        self.apply_btn = self._make_icon_btn(
+            "mActionShowAllLayers.svg",
+            "Apply",
+            "Apply this theme to the main QGIS map canvas",
+            self._apply_to_canvas,
+            text_beside_icon=True,
+        )
+        for btn in (self.new_btn, self.dup_btn, self.rename_btn, self.del_btn, self.refresh_btn, self.apply_btn):
+            theme_row.addWidget(btn)
+        root.addLayout(theme_row)
+
+        # Pure Filter Row (search + theme visibility state filter; no mutating actions here)
+        filter_row = QHBoxLayout()
+        filter_row.setSpacing(4)
+        self.filter_edit = QgsFilterLineEdit(self)
+        self.filter_edit.setShowSearchIcon(True)
+        self.filter_edit.setShowClearButton(True)
+        self.filter_edit.setPlaceholderText("Filter layers, groups, or styles...")
+        self.filter_edit.textChanged.connect(self._rebuild_layer_tree)
+        filter_row.addWidget(self.filter_edit, 1)
+
+        self.filter_vis_combo = QComboBox(self)
+        self.filter_vis_combo.setToolTip("Filter layers by visibility inside the selected theme")
+        self.filter_vis_combo.addItem("All Layers", "all")
+        self.filter_vis_combo.addItem("Visible in Theme", "visible")
+        self.filter_vis_combo.addItem("Hidden in Theme", "hidden")
+        self.filter_vis_combo.currentIndexChanged.connect(self._rebuild_layer_tree)
+        filter_row.addWidget(self.filter_vis_combo)
+        root.addLayout(filter_row)
+
+        # Layers & Named Styles Tree (ExtendedSelection for bulk edits)
+        self.layer_tree = QTreeWidget(self)
+        self.layer_tree.setColumnCount(2)
+        self.layer_tree.setHeaderLabels(["Layer", "Named Style"])
+        self.layer_tree.setSelectionMode(qt_enum(QAbstractItemView, "SelectionMode", "ExtendedSelection"))
+        self.layer_tree.setSelectionBehavior(qt_enum(QAbstractItemView, "SelectionBehavior", "SelectRows"))
+        self.layer_tree.setUniformRowHeights(False)
+        self.layer_tree.setAlternatingRowColors(True)
+        self.layer_tree.setRootIsDecorated(True)
+        self.layer_tree.setContextMenuPolicy(qt_enum(Qt, "ContextMenuPolicy", "CustomContextMenu"))
+        header = self.layer_tree.header()
+        stretch_mode = qt_enum(QHeaderView, "ResizeMode", "Stretch")
+        contents_mode = qt_enum(QHeaderView, "ResizeMode", "ResizeToContents")
+        header.setSectionResizeMode(0, stretch_mode)
+        header.setSectionResizeMode(1, contents_mode)
+        self.layer_tree.itemChanged.connect(self._on_tree_item_changed)
+        self.layer_tree.itemSelectionChanged.connect(self._update_bulk_controls)
+        self.layer_tree.customContextMenuRequested.connect(self._show_tree_context_menu)
+        self.layer_tree.itemExpanded.connect(lambda it: self._record_group_expanded(it, True))
+        self.layer_tree.itemCollapsed.connect(lambda it: self._record_group_expanded(it, False))
+        root.addWidget(self.layer_tree, 1)
+
+        # Layer Visibility Actions Bar (strictly below the layers table)
+        vis_bar = self._make_toolbar()
+        self.bulk_sel_label = QLabel("0 selected", self)
+        self.bulk_show_btn = self._make_icon_btn(
+            "mActionShowSelectedLayers.svg", "Show", "Show selected layers in theme", self.show_selected
+        )
+        self.bulk_hide_btn = self._make_icon_btn(
+            "mActionHideSelectedLayers.svg", "Hide", "Hide selected layers in theme", self.hide_selected
+        )
+        self.bulk_toggle_btn = self._make_icon_btn(
+            "mActionToggleSelectedLayers.svg", "Toggle", "Toggle selected layers in theme", self.toggle_selected
+        )
+        self.bulk_isolate_btn = self._make_icon_btn(
+            "mActionHideDeselectedLayers.svg",
+            "Isolate",
+            "Show only selected layers in theme",
+            self.isolate_selected,
+        )
+        self.bulk_invert_btn = self._make_icon_btn(
+            "mActionInvertSelection.svg",
+            "Invert",
+            "Invert visibility of filtered layers",
+            self.invert_filtered,
+        )
+        self.visibility_btn = self._make_icon_btn(
+            "mActionShowAllLayers.svg",
+            "Visibility",
+            "More bulk visibility actions (Show/Hide/Isolate/Invert)",
+            text_beside_icon=True,
+        )
+        self.visibility_btn.setPopupMode(qt_enum(QToolButton, "ToolButtonPopupMode", "InstantPopup"))
+        self.visibility_menu = QMenu(self.visibility_btn)
+        self.visibility_menu.aboutToShow.connect(self._populate_visibility_menu)
+        self.visibility_btn.setMenu(self.visibility_menu)
+
+        vis_row = QHBoxLayout()
+        vis_row.setSpacing(4)
+        vis_row.addWidget(self.bulk_sel_label, 1)
+        for btn in (
+            self.bulk_show_btn,
+            self.bulk_hide_btn,
+            self.bulk_toggle_btn,
+            self.bulk_isolate_btn,
+            self.bulk_invert_btn,
+        ):
+            vis_bar.addWidget(btn)
+        vis_bar.addSeparator()
+        vis_bar.addWidget(self.visibility_btn)
+        vis_row.addWidget(vis_bar)
+        root.addLayout(vis_row)
+
+        # Inline Collapsible Bulk Style & Multi-Theme Section
+        self.bulk_group = QgsCollapsibleGroupBox("Bulk Edit", self)
+        self.bulk_group.setCollapsed(True)
+        bulk_v = QVBoxLayout(self.bulk_group)
+        bulk_v.setContentsMargins(6, 6, 6, 6)
+        bulk_v.setSpacing(4)
+
+        bulk_style_row = QHBoxLayout()
+        bulk_style_row.setSpacing(4)
+        bulk_style_row.addWidget(QLabel("Style:"))
+        self.bulk_style_combo = QComboBox(self.bulk_group)
+        self.bulk_style_combo.setToolTip("Named style to apply to selected (or visible filtered) layers")
+        bulk_style_row.addWidget(self.bulk_style_combo, 1)
+
+        self.bulk_apply_style_btn = QPushButton("Apply Style", self.bulk_group)
+        self.bulk_apply_style_btn.setIcon(_theme_icon("symbologyEdit.svg"))
+        self.bulk_apply_style_btn.setToolTip(
+            "Set this named style on all selected layers (or all visible filtered layers if none selected)"
+        )
+        self.bulk_apply_style_btn.clicked.connect(self._bulk_apply_style)
+        bulk_style_row.addWidget(self.bulk_apply_style_btn)
+
+        self.push_themes_btn = self._make_icon_btn(
+            "mActionDuplicateLayout.svg",
+            "To Themes…",
+            "Copy selected layers' visibility and styles into other Map Themes",
+            self._push_selection_to_themes,
+            text_beside_icon=True,
+        )
+        bulk_style_row.addWidget(self.push_themes_btn)
+        bulk_v.addLayout(bulk_style_row)
+        root.addWidget(self.bulk_group)
+
+        # Used in Layouts cross-reference
+        self.layouts_group = QgsCollapsibleGroupBox("Used in Layouts (0)", self)
+        layouts_vbox = QVBoxLayout(self.layouts_group)
+        layouts_vbox.setContentsMargins(6, 6, 6, 6)
+        layouts_vbox.setSpacing(4)
+
+        self.layouts_list = QListWidget(self.layouts_group)
+        self.layouts_list.setMaximumHeight(110)
+        self.layouts_list.itemDoubleClicked.connect(self._on_layout_item_activated)
+        layouts_vbox.addWidget(self.layouts_list)
+
+        self.assign_btn: Optional[QPushButton] = None
+        if self.mode == "main":
+            self.assign_btn = QPushButton("Assign Theme to Layout Map…", self.layouts_group)
+            self.assign_btn.setIcon(_theme_icon("mIconLayout.svg"))
+            self.assign_btn.setToolTip("Bind any Print Layout map frame to the selected theme")
+            self.assign_btn.clicked.connect(self._assign_to_layout_map)
+            layouts_vbox.addWidget(self.assign_btn)
+
+        root.addWidget(self.layouts_group)
+
+    # ------------------------------------------------------------------
+    # Signal wiring & teardown
+    # ------------------------------------------------------------------
+
+    def _connect(self, signal, slot) -> None:
+        signal.connect(slot)
+        self._project_conns.append((signal, slot))
+
+    def _connect_signals(self) -> None:
+        themes = self._project.mapThemeCollection()
+        self._connect(themes.mapThemesChanged, self._schedule_reload)
+        if hasattr(themes, "mapThemeChanged"):
+            self._connect(themes.mapThemeChanged, self._on_external_theme_changed)
+
+        tree_root = self._project.layerTreeRoot()
+        self._connect(tree_root.addedChildren, self._schedule_reload)
+        self._connect(tree_root.removedChildren, self._schedule_reload)
+        self._connect(tree_root.nameChanged, self._schedule_reload)
+
+        lm = self._project.layoutManager()
+        self._connect(lm.layoutAdded, self._schedule_reload)
+        self._connect(lm.layoutRemoved, self._schedule_reload)
+        if hasattr(lm, "layoutRenamed"):
+            self._connect(lm.layoutRenamed, self._schedule_reload)
+
+        if self.mode == "layout":
+            if self.map_combo is not None:
+                self._connect(self.map_combo.itemChanged, self._on_map_combo_changed)
+            if self.frame_theme_combo is not None:
+                self._connect(self.frame_theme_combo.currentIndexChanged, self._on_frame_theme_changed)
+            if self._layout is not None:
+                if hasattr(self._layout, "selectionChanged"):
+                    self._connect(self._layout.selectionChanged, self._sync_from_selected_layout_item)
+                if hasattr(self._layout, "itemAdded"):
+                    self._connect(self._layout.itemAdded, self._schedule_reload)
+                if hasattr(self._layout, "itemRemoved"):
+                    self._connect(self._layout.itemRemoved, self._schedule_reload)
+
+    def _disconnect_style_managers(self) -> None:
+        for sig, slot, mgr in self._style_mgr_conns:
+            if is_deleted(mgr):
+                continue
+            try:
+                sig.disconnect(slot)
+            except (TypeError, RuntimeError):
+                pass
+        self._style_mgr_conns.clear()
+
+    def _watch_layer_styles(self) -> None:
+        self._disconnect_style_managers()
+        for lyr in self._project.mapLayers().values():
+            mgr = lyr.styleManager() if hasattr(lyr, "styleManager") else None
+            if mgr is None or is_deleted(mgr):
+                continue
+            for name in ("styleAdded", "styleRemoved", "styleRenamed"):
+                sig = getattr(mgr, name, None)
+                if sig is not None:
+                    sig.connect(self._schedule_reload)
+                    self._style_mgr_conns.append((sig, self._schedule_reload, mgr))
+
+    def cleanup(self) -> None:
+        """Disconnect signals and stop pending timers before widget disposal."""
+        if self._disposed:
+            return
+        self._disposed = True
+        try:
+            self._reload_timer.stop()
+        except RuntimeError:
+            pass
+        self._disconnect_style_managers()
+        for sig, slot in self._project_conns:
+            try:
+                sig.disconnect(slot)
+            except (TypeError, RuntimeError):
+                pass
+        self._project_conns.clear()
+
+    # ------------------------------------------------------------------
+    # Refresh & synchronization
+    # ------------------------------------------------------------------
+
+    def _schedule_reload(self, *_args) -> None:
+        if self._disposed or self._reloading:
+            return
+        if not is_deleted(self._reload_timer):
+            self._reload_timer.start()
+
+    def _on_external_theme_changed(self, name: str) -> None:
+        if self._disposed or self._reloading:
+            return
+        if name == self._selected_theme:
+            self._schedule_reload()
+
+    def active_theme(self) -> str:
+        """Return the currently selected Map Theme name (or '')."""
+        return self._selected_theme
+
+    def select_theme(self, theme_name: str) -> None:
+        """Programmatically select `theme_name` in the editor."""
+        if self._disposed:
+            return
+        idx = self.theme_combo.findText(theme_name)
+        if idx >= 0:
+            self.theme_combo.setCurrentIndex(idx)
+
+    def reload_all(self) -> None:
+        """Synchronize theme lists, layer rows, bulk controls, and layout usage from QGIS state."""
+        if self._disposed or is_deleted(self):
+            return
+        self._reloading = True
+        try:
+            themes = theme_model.list_themes(self._project)
+            want = self._selected_theme if self._selected_theme in themes else (themes[0] if themes else "")
+            self.theme_combo.blockSignals(True)
+            self.theme_combo.clear()
+            self.theme_combo.addItems(themes)
+            if want:
+                self.theme_combo.setCurrentText(want)
+            self.theme_combo.blockSignals(False)
+            self._selected_theme = self.theme_combo.currentText() if themes else ""
+
+            if self.frame_theme_combo is not None:
+                self._refresh_frame_theme_combo(themes)
+
+            has_theme = bool(self._selected_theme)
+            for btn in (
+                self.dup_btn,
+                self.rename_btn,
+                self.del_btn,
+                self.apply_btn,
+                self.visibility_btn,
+            ):
+                btn.setEnabled(has_theme)
+            self.filter_vis_combo.setEnabled(has_theme)
+            if self.assign_btn is not None:
+                self.assign_btn.setEnabled(has_theme and bool(layout_links.list_layout_bindings(self._project)))
+
+            self._watch_layer_styles()
+            self._rebuild_layer_tree()
+            self._rebuild_layouts_list()
+        finally:
+            self._reloading = False
+        self._update_bulk_controls()
+
+    def _refresh_frame_theme_combo(self, themes: list[str] | None = None) -> None:
+        if self.frame_theme_combo is None or self.map_combo is None:
+            return
+        themes = theme_model.list_themes(self._project) if themes is None else themes
+        item = self.map_combo.currentItem()
+        bound = layout_links.map_theme_for_item(item)
+        self.frame_theme_combo.blockSignals(True)
+        self.frame_theme_combo.clear()
+        self.frame_theme_combo.addItem(_NO_THEME_LABEL, "")
+        for name in themes:
+            self.frame_theme_combo.addItem(name, name)
+        idx = self.frame_theme_combo.findData(bound) if bound else 0
+        self.frame_theme_combo.setCurrentIndex(max(0, idx))
+        self.frame_theme_combo.setEnabled(isinstance(item, QgsLayoutItemMap))
+        self.frame_theme_combo.blockSignals(False)
+        if self.new_for_frame_btn is not None:
+            self.new_for_frame_btn.setEnabled(isinstance(item, QgsLayoutItemMap))
+
+    def _on_theme_combo_changed(self, _idx: int) -> None:
+        if self._disposed or self._reloading:
+            return
+        self._selected_theme = self.theme_combo.currentText()
+        has_theme = bool(self._selected_theme)
+        for btn in (
+            self.dup_btn,
+            self.rename_btn,
+            self.del_btn,
+            self.apply_btn,
+            self.visibility_btn,
+        ):
+            btn.setEnabled(has_theme)
+        self.filter_vis_combo.setEnabled(has_theme)
+        if self.assign_btn is not None:
+            self.assign_btn.setEnabled(has_theme and bool(layout_links.list_layout_bindings(self._project)))
+        self._rebuild_layer_tree()
+        self._rebuild_layouts_list()
+        self._update_bulk_controls()
+
+    def _on_map_combo_changed(self, item) -> None:
+        if self._disposed or self._reloading:
+            return
+        self._refresh_frame_theme_combo()
+        bound = layout_links.map_theme_for_item(item)
+        if bound:
+            self.select_theme(bound)
+
+    def _on_frame_theme_changed(self, _idx: int) -> None:
+        if self._disposed or self._reloading or self.map_combo is None or self.frame_theme_combo is None:
+            return
+        item = self.map_combo.currentItem()
+        if not isinstance(item, QgsLayoutItemMap):
+            return
+        theme_name = str(self.frame_theme_combo.currentData() or "")
+        layout_links.assign_theme_to_map_item(item, theme_name)
+        if theme_name:
+            self.select_theme(theme_name)
+        self._rebuild_layouts_list()
+
+    def _sync_from_selected_layout_item(self, *_args) -> None:
+        if self._disposed or self._layout is None or self.map_combo is None:
+            return
+        selected = [it for it in self._layout.selectedLayoutItems() if isinstance(it, QgsLayoutItemMap)]
+        if selected:
+            self.map_combo.setItem(selected[0])
+            bound = layout_links.map_theme_for_item(selected[0])
+            self._refresh_frame_theme_combo()
+            if bound:
+                self.select_theme(bound)
+
+    # ------------------------------------------------------------------
+    # Selection & filtered-layer helpers
+    # ------------------------------------------------------------------
+
+    def _iter_layer_items(self) -> list[QTreeWidgetItem]:
+        out: list[QTreeWidgetItem] = []
+
+        def walk(item: QTreeWidgetItem) -> None:
+            if item.data(0, _ROLE_KIND) == "layer":
+                out.append(item)
+            for i in range(item.childCount()):
+                walk(item.child(i))
+
+        for i in range(self.layer_tree.topLevelItemCount()):
+            walk(self.layer_tree.topLevelItem(i))
+        return out
+
+    def selected_layer_ids(self) -> list[str]:
+        """Return unique layer IDs covered by selected layer or group rows in the tree."""
+        lids: list[str] = []
+        seen: set[str] = set()
+
+        def collect(item: QTreeWidgetItem) -> None:
+            kind = item.data(0, _ROLE_KIND)
+            if kind == "layer":
+                lid = str(item.data(0, _ROLE_ID) or "")
+                if lid and lid not in seen:
+                    seen.add(lid)
+                    lids.append(lid)
+            elif kind == "group":
+                for i in range(item.childCount()):
+                    collect(item.child(i))
+
+        for item in self.layer_tree.selectedItems():
+            collect(item)
+        return lids
+
+    def filtered_layer_ids(self) -> list[str]:
+        """Return all layer IDs currently shown in the tree (respecting filter text)."""
+        return [
+            str(it.data(0, _ROLE_ID) or "")
+            for it in self._iter_layer_items()
+            if it.data(0, _ROLE_ID)
+        ]
+
+    def _available_styles_for(self, layer_ids: list[str]) -> list[str]:
+        ordered: list[str] = []
+        seen: set[str] = set()
+        for lid in layer_ids:
+            lyr = self._project.mapLayer(lid)
+            mgr = lyr.styleManager() if lyr is not None and hasattr(lyr, "styleManager") else None
+            if mgr is None:
+                continue
+            for st in mgr.styles():
+                if st not in seen:
+                    seen.add(st)
+                    ordered.append(st)
+        return ordered
+
+    def _update_bulk_controls(self) -> None:
+        if self._disposed:
+            return
+        sel = self.selected_layer_ids()
+        has_theme = bool(self._selected_theme)
+        has_sel = has_theme and bool(sel)
+        filtered = self.filtered_layer_ids()
+        self.bulk_sel_label.setText(f"{len(sel)} selected")
+        for btn in (self.bulk_show_btn, self.bulk_hide_btn, self.bulk_toggle_btn, self.bulk_isolate_btn):
+            btn.setEnabled(has_sel)
+        self.bulk_invert_btn.setEnabled(has_theme and bool(filtered))
+
+        # Style dropdown targets selected layers, else visible layers matching filter
+        style_targets = sel if sel else [
+            str(it.data(0, _ROLE_ID) or "")
+            for it in self._iter_layer_items()
+            if it.checkState(0) == qt_enum(Qt, "CheckState", "Checked")
+        ]
+        styles = self._available_styles_for(style_targets or filtered)
+        cur = self.bulk_style_combo.currentText()
+        self.bulk_style_combo.blockSignals(True)
+        self.bulk_style_combo.clear()
+        self.bulk_style_combo.addItems(styles)
+        if cur and cur in styles:
+            self.bulk_style_combo.setCurrentText(cur)
+        self.bulk_style_combo.setEnabled(has_theme and bool(styles))
+        self.bulk_style_combo.blockSignals(False)
+        self.bulk_apply_style_btn.setEnabled(has_theme and bool(styles) and bool(style_targets))
+        other_themes = [t for t in theme_model.list_themes(self._project) if t != self._selected_theme]
+        self.push_themes_btn.setEnabled(has_sel and bool(other_themes))
+
+    # ------------------------------------------------------------------
+    # Layer & named-style tree
+    # ------------------------------------------------------------------
+
+    def _record_group_expanded(self, item: QTreeWidgetItem, expanded: bool) -> None:
+        if item.data(0, _ROLE_KIND) == "group":
+            path = item.data(0, _ROLE_ID)
+            if isinstance(path, tuple):
+                self._expanded_groups[path] = expanded
+
+    def _rebuild_layer_tree(self) -> None:
+        if self._disposed or is_deleted(self.layer_tree):
+            return
+        was_reloading = self._reloading
+        self._reloading = True
+        self.layer_tree.blockSignals(True)
+        try:
+            selected_lids = set(self.selected_layer_ids())
+            self.layer_tree.clear()
+            theme_name = self._selected_theme
+            entries = theme_model.theme_layer_entries(theme_name, self._project)
+            needle = self.filter_edit.text().strip().casefold()
+            vis_mode = str(self.filter_vis_combo.currentData() or "all")
+            if vis_mode == "visible" and theme_name:
+                entries = [e for e in entries if e.visible]
+            elif vis_mode == "hidden" and theme_name:
+                entries = [e for e in entries if not e.visible]
+            if needle:
+                entries = [
+                    e
+                    for e in entries
+                    if needle in e.layer_name.casefold()
+                    or any(needle in part.casefold() for part in e.group_path)
+                    or needle in e.style_name.casefold()
+                    or any(needle in st.casefold() for st in e.available_styles)
+                ]
+
+            group_nodes: dict[tuple[str, ...], QTreeWidgetItem] = {}
+            group_children: dict[tuple[str, ...], list[bool]] = {}
+            check_flag = qt_enum(Qt, "ItemFlag", "ItemIsUserCheckable")
+            enabled_flag = qt_enum(Qt, "ItemFlag", "ItemIsEnabled")
+            selectable_flag = qt_enum(Qt, "ItemFlag", "ItemIsSelectable")
+            checked = qt_enum(Qt, "CheckState", "Checked")
+            unchecked = qt_enum(Qt, "CheckState", "Unchecked")
+            partial = qt_enum(Qt, "CheckState", "PartiallyChecked")
+
+            def ensure_group(path: tuple[str, ...]) -> Optional[QTreeWidgetItem]:
+                if not path:
+                    return None
+                if path in group_nodes:
+                    return group_nodes[path]
+                parent = ensure_group(path[:-1])
+                g_item = QTreeWidgetItem([path[-1], ""])
+                g_item.setData(0, _ROLE_KIND, "group")
+                g_item.setData(0, _ROLE_ID, path)
+                flags = enabled_flag | selectable_flag | (check_flag if theme_name else qt_enum(Qt, "ItemFlag", "NoItemFlags"))
+                g_item.setFlags(flags)
+                font = g_item.font(0)
+                font.setBold(True)
+                g_item.setFont(0, font)
+                g_item.setIcon(0, _theme_icon("mIconFolder.svg"))
+                if parent is None:
+                    self.layer_tree.addTopLevelItem(g_item)
+                else:
+                    parent.addChild(g_item)
+                g_item.setExpanded(self._expanded_groups.get(path, True))
+                group_nodes[path] = g_item
+                group_children[path] = []
+                return g_item
+
+            for entry in entries:
+                parent = ensure_group(entry.group_path)
+                row = QTreeWidgetItem([entry.layer_name, ""])
+                row.setData(0, _ROLE_KIND, "layer")
+                row.setData(0, _ROLE_ID, entry.layer_id)
+                lyr = self._project.mapLayer(entry.layer_id)
+                if lyr is not None:
+                    lyr_icon = QgsIconUtils.iconForLayer(lyr)
+                    if lyr_icon is not None and not lyr_icon.isNull():
+                        row.setIcon(0, lyr_icon)
+                flags = enabled_flag | selectable_flag | (check_flag if theme_name else qt_enum(Qt, "ItemFlag", "NoItemFlags"))
+                row.setFlags(flags)
+                row.setCheckState(0, checked if entry.visible else unchecked)
+                if parent is None:
+                    self.layer_tree.addTopLevelItem(row)
+                else:
+                    parent.addChild(row)
+                    for depth in range(1, len(entry.group_path) + 1):
+                        group_children[entry.group_path[:depth]].append(entry.visible)
+                if entry.layer_id in selected_lids:
+                    row.setSelected(True)
+
+                combo = QComboBox(self.layer_tree)
+                if entry.available_styles:
+                    combo.addItems(list(entry.available_styles))
+                    if entry.style_name in entry.available_styles:
+                        combo.setCurrentText(entry.style_name)
+                    combo.setEnabled(bool(theme_name))
+                else:
+                    combo.addItem("(none)")
+                    combo.setEnabled(False)
+                combo.currentTextChanged.connect(
+                    lambda style, lid=entry.layer_id, it=row: self._on_style_combo_changed(lid, it, style)
+                )
+                self.layer_tree.setItemWidget(row, 1, combo)
+
+            if theme_name:
+                for path, g_item in group_nodes.items():
+                    states = group_children.get(path, [])
+                    if states and all(states):
+                        g_item.setCheckState(0, checked)
+                    elif any(states):
+                        g_item.setCheckState(0, partial)
+                    else:
+                        g_item.setCheckState(0, unchecked)
+        finally:
+            self.layer_tree.blockSignals(False)
+            self._reloading = was_reloading
+        self._update_bulk_controls()
+
+    def _on_tree_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
+        if self._disposed or self._reloading or column != 0 or not self._selected_theme:
+            return
+        kind = item.data(0, _ROLE_KIND)
+        checked_val = qt_enum(Qt, "CheckState", "Checked")
+        is_on = item.checkState(0) == checked_val
+
+        if kind == "layer":
+            lid = str(item.data(0, _ROLE_ID) or "")
+            selected = self.selected_layer_ids()
+            target_lids = selected if (len(selected) > 1 and lid in selected) else [lid]
+            style_by_lid: dict[str, Optional[str]] = {}
+            for it in self._iter_layer_items():
+                it_lid = str(it.data(0, _ROLE_ID) or "")
+                if it_lid in target_lids:
+                    combo = self.layer_tree.itemWidget(it, 1)
+                    style_by_lid[it_lid] = combo.currentText() if isinstance(combo, QComboBox) and combo.isEnabled() else None
+            updates = {tid: (is_on, style_by_lid.get(tid)) for tid in target_lids}
+            self._reloading = True
+            try:
+                theme_model.set_layers_in_theme(self._selected_theme, updates, self._project)
+                layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
+            finally:
+                self._reloading = False
+            if len(target_lids) > 1:
+                self._rebuild_layer_tree()
+            else:
+                self._sync_group_checkstates()
+                self._update_bulk_controls()
+        elif kind == "group":
+            updates = self._collect_group_updates(item, is_on)
+            if updates:
+                self._reloading = True
+                try:
+                    theme_model.set_layers_in_theme(self._selected_theme, updates, self._project)
+                    layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
+                finally:
+                    self._reloading = False
+                self._rebuild_layer_tree()
+
+    def _collect_group_updates(self, group_item: QTreeWidgetItem, visible: bool) -> dict[str, tuple[bool, Optional[str]]]:
+        updates: dict[str, tuple[bool, Optional[str]]] = {}
+        for i in range(group_item.childCount()):
+            child = group_item.child(i)
+            ckind = child.data(0, _ROLE_KIND)
+            if ckind == "layer":
+                lid = str(child.data(0, _ROLE_ID) or "")
+                combo = self.layer_tree.itemWidget(child, 1)
+                style_name = combo.currentText() if isinstance(combo, QComboBox) and combo.isEnabled() else None
+                updates[lid] = (visible, style_name)
+            elif ckind == "group":
+                updates.update(self._collect_group_updates(child, visible))
+        return updates
+
+    def _sync_group_checkstates(self) -> None:
+        self.layer_tree.blockSignals(True)
+        try:
+            checked = qt_enum(Qt, "CheckState", "Checked")
+            unchecked = qt_enum(Qt, "CheckState", "Unchecked")
+            partial = qt_enum(Qt, "CheckState", "PartiallyChecked")
+
+            def walk(item: QTreeWidgetItem) -> list[bool]:
+                if item.data(0, _ROLE_KIND) == "layer":
+                    return [item.checkState(0) == checked]
+                states: list[bool] = []
+                for i in range(item.childCount()):
+                    states.extend(walk(item.child(i)))
+                if item.data(0, _ROLE_KIND) == "group":
+                    if states and all(states):
+                        item.setCheckState(0, checked)
+                    elif any(states):
+                        item.setCheckState(0, partial)
+                    else:
+                        item.setCheckState(0, unchecked)
+                return states
+
+            for i in range(self.layer_tree.topLevelItemCount()):
+                walk(self.layer_tree.topLevelItem(i))
+        finally:
+            self.layer_tree.blockSignals(False)
+
+    def _on_style_combo_changed(self, layer_id: str, item: QTreeWidgetItem, style_name: str) -> None:
+        if self._disposed or self._reloading or not self._selected_theme or not style_name:
+            return
+        checked = qt_enum(Qt, "CheckState", "Checked")
+        selected = self.selected_layer_ids()
+        multi_selected = len(selected) > 1 and layer_id in selected
+        self._reloading = True
+        try:
+            if multi_selected:
+                # Apply chosen named style to every selected layer that supports it
+                updates: dict[str, tuple[bool, Optional[str]]] = {}
+                for it in self._iter_layer_items():
+                    tid = str(it.data(0, _ROLE_ID) or "")
+                    if tid not in selected:
+                        continue
+                    lyr = self._project.mapLayer(tid)
+                    mgr = lyr.styleManager() if lyr is not None and hasattr(lyr, "styleManager") else None
+                    if mgr is not None and style_name in mgr.styles():
+                        updates[tid] = (True, style_name)
+                if updates:
+                    theme_model.set_layers_in_theme(self._selected_theme, updates, self._project)
+            else:
+                if item.checkState(0) != checked:
+                    self.layer_tree.blockSignals(True)
+                    try:
+                        item.setCheckState(0, checked)
+                    finally:
+                        self.layer_tree.blockSignals(False)
+                theme_model.set_layer_in_theme(
+                    self._selected_theme,
+                    layer_id,
+                    visible=True,
+                    style_name=style_name,
+                    project=self._project,
+                )
+            layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
+        finally:
+            self._reloading = False
+        if multi_selected:
+            self._rebuild_layer_tree()
+        else:
+            self._sync_group_checkstates()
+            self._update_bulk_controls()
+
+    # ------------------------------------------------------------------
+    # Bulk visibility & style actions
+    # ------------------------------------------------------------------
+
+    def _populate_visibility_menu(self) -> None:
+        self.visibility_menu.clear()
+        if not self._selected_theme:
+            return
+        has_sel = bool(self.selected_layer_ids())
+        for icon_name, label, slot in (
+            ("mActionShowSelectedLayers.svg", "Show Selected", self.show_selected),
+            ("mActionHideSelectedLayers.svg", "Hide Selected", self.hide_selected),
+            ("mActionToggleSelectedLayers.svg", "Toggle Selected", self.toggle_selected),
+            ("mActionHideDeselectedLayers.svg", "Show Only Selected (Isolate)", self.isolate_selected),
+        ):
+            act = self.visibility_menu.addAction(_theme_icon(icon_name), label, slot)
+            act.setEnabled(has_sel)
+
+        self.visibility_menu.addSeparator()
+        self.visibility_menu.addAction(
+            _theme_icon("mActionShowAllLayers.svg"), "Show All (Filtered)", lambda: self.set_all_filtered_visible(True)
+        )
+        self.visibility_menu.addAction(
+            _theme_icon("mActionHideAllLayers.svg"), "Hide All (Filtered)", lambda: self.set_all_filtered_visible(False)
+        )
+        self.visibility_menu.addAction(
+            _theme_icon("mActionInvertSelection.svg"), "Invert Visibility (Filtered)", self.invert_filtered
+        )
+
+    def _show_tree_context_menu(self, pos) -> None:
+        if self._disposed or not self._selected_theme:
+            return
+        menu = QMenu(self)
+        sel = self.selected_layer_ids()
+        if sel:
+            menu.addAction(_theme_icon("mActionShowSelectedLayers.svg"), "Show Selected", self.show_selected)
+            menu.addAction(_theme_icon("mActionHideSelectedLayers.svg"), "Hide Selected", self.hide_selected)
+            menu.addAction(_theme_icon("mActionToggleSelectedLayers.svg"), "Toggle Selected", self.toggle_selected)
+            menu.addAction(_theme_icon("mActionHideDeselectedLayers.svg"), "Show Only Selected (Isolate)", self.isolate_selected)
+            styles = self._available_styles_for(sel)
+            if styles:
+                style_sub = menu.addMenu(_theme_icon("symbologyEdit.svg"), "Set Named Style on Selected")
+                for st in styles:
+                    style_sub.addAction(st, lambda _=False, s=st: self._apply_style_to_layers(sel, s))
+            menu.addSeparator()
+        menu.addAction(_theme_icon("mActionInvertSelection.svg"), "Invert Visibility (Filtered)", self.invert_filtered)
+        exec_compat(menu, self.layer_tree.viewport().mapToGlobal(pos))
+
+    def show_selected(self) -> None:
+        self._set_selected_visible(True)
+
+    def hide_selected(self) -> None:
+        self._set_selected_visible(False)
+
+    def _set_selected_visible(self, visible: bool) -> None:
+        sel = self.selected_layer_ids()
+        if not self._selected_theme or not sel:
+            return
+        updates = {lid: (visible, None) for lid in sel}
+        theme_model.set_layers_in_theme(self._selected_theme, updates, self._project)
+        layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
+        self._rebuild_layer_tree()
+
+    def toggle_selected(self) -> None:
+        sel = self.selected_layer_ids()
+        if not self._selected_theme or not sel:
+            return
+        theme_model.invert_layers_in_theme(self._selected_theme, sel, self._project)
+        layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
+        self._rebuild_layer_tree()
+
+    def isolate_selected(self) -> None:
+        """Show only the selected layers in the active theme, hiding all other project layers."""
+        sel = set(self.selected_layer_ids())
+        if not self._selected_theme or not sel:
+            return
+        all_entries = theme_model.theme_layer_entries(self._selected_theme, self._project)
+        updates = {e.layer_id: (e.layer_id in sel, None) for e in all_entries}
+        theme_model.set_layers_in_theme(self._selected_theme, updates, self._project)
+        layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
+        self._rebuild_layer_tree()
+
+    def set_all_filtered_visible(self, visible: bool) -> None:
+        lids = self.filtered_layer_ids()
+        if not self._selected_theme or not lids:
+            return
+        updates = {lid: (visible, None) for lid in lids}
+        theme_model.set_layers_in_theme(self._selected_theme, updates, self._project)
+        layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
+        self._rebuild_layer_tree()
+
+    def invert_filtered(self) -> None:
+        """Invert visibility of all currently filtered layers in the selected theme."""
+        lids = self.filtered_layer_ids()
+        if not self._selected_theme or not lids:
+            return
+        theme_model.invert_layers_in_theme(self._selected_theme, lids, self._project)
+        layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
+        self._rebuild_layer_tree()
+
+    def _apply_style_to_layers(self, layer_ids: list[str], style_name: str) -> None:
+        if not self._selected_theme or not layer_ids or not style_name:
+            return
+        if theme_model.bulk_set_style(self._selected_theme, layer_ids, style_name, project=self._project):
+            layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
+            self._rebuild_layer_tree()
+
+    def _bulk_apply_style(self) -> None:
+        style_name = self.bulk_style_combo.currentText()
+        if not style_name or not self._selected_theme:
+            return
+        sel = self.selected_layer_ids()
+        targets = sel if sel else [
+            str(it.data(0, _ROLE_ID) or "")
+            for it in self._iter_layer_items()
+            if it.checkState(0) == qt_enum(Qt, "CheckState", "Checked")
+        ]
+        self._apply_style_to_layers(targets, style_name)
+
+    def _push_selection_to_themes(self) -> None:
+        sel = self.selected_layer_ids()
+        if not self._selected_theme or not sel:
+            return
+        others = [t for t in theme_model.list_themes(self._project) if t != self._selected_theme]
+        if not others:
+            return
+
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Copy Selection to Themes")
+        v = QVBoxLayout(dlg)
+        v.addWidget(QLabel(f"Copy {len(sel)} selected layer(s) from '{self._selected_theme}' to:"))
+        lst = QListWidget(dlg)
+        check_flag = qt_enum(Qt, "ItemFlag", "ItemIsUserCheckable")
+        enabled_flag = qt_enum(Qt, "ItemFlag", "ItemIsEnabled")
+        unchecked = qt_enum(Qt, "CheckState", "Unchecked")
+        checked = qt_enum(Qt, "CheckState", "Checked")
+        for t in others:
+            it = QListWidgetItem(t, lst)
+            it.setFlags(enabled_flag | check_flag)
+            it.setCheckState(unchecked)
+        v.addWidget(lst)
+        ok_cancel = qt_enum(QDialogButtonBox, "StandardButton", "Ok") | qt_enum(
+            QDialogButtonBox, "StandardButton", "Cancel"
+        )
+        btns = QDialogButtonBox(ok_cancel, dlg)
+        btns.accepted.connect(dlg.accept)
+        btns.rejected.connect(dlg.reject)
+        v.addWidget(btns)
+
+        accepted = qt_enum(QDialog, "DialogCode", "Accepted")
+        if exec_compat(dlg) != accepted:
+            return
+        targets = [lst.item(i).text() for i in range(lst.count()) if lst.item(i).checkState() == checked]
+        if targets and theme_model.push_layers_to_themes(self._selected_theme, targets, sel, self._project):
+            for t in targets:
+                layout_links.refresh_layouts_for_theme(t, self._project)
+
+    # ------------------------------------------------------------------
+    # Layouts cross-reference
+    # ------------------------------------------------------------------
+
+    def _rebuild_layouts_list(self) -> None:
+        if self._disposed or is_deleted(self.layouts_list):
+            return
+        self.layouts_list.clear()
+        bindings = layout_links.layouts_using_theme(self._selected_theme, self._project)
+        self.layouts_group.setTitle(f"Used in Layouts ({len(bindings)})")
+        if not bindings:
+            empty = QListWidgetItem("Not assigned to any Print Layout map frame")
+            empty.setFlags(qt_enum(Qt, "ItemFlag", "NoItemFlags"))
+            self.layouts_list.addItem(empty)
+            return
+        for b in bindings:
+            li = QListWidgetItem(f"{b.layout_name}  ›  {b.map_label}")
+            li.setIcon(_theme_icon("mIconLayout.svg"))
+            li.setData(_ROLE_KIND, b.layout_name)
+            li.setData(_ROLE_ID, b.map_uuid)
+            self.layouts_list.addItem(li)
+
+    def _on_layout_item_activated(self, item: QListWidgetItem) -> None:
+        layout_name = item.data(_ROLE_KIND)
+        map_uuid = item.data(_ROLE_ID)
+        if not layout_name or not map_uuid:
+            return
+        layout = self._project.layoutManager().layoutByName(str(layout_name))
+        if layout is None:
+            return
+        map_item = layout.itemByUuid(str(map_uuid))
+        if self.mode == "layout" and self._layout is layout and map_item is not None:
+            layout.setSelectedItem(map_item)
+            self._sync_from_selected_layout_item()
+            return
+        if self.iface is not None and hasattr(self.iface, "openLayoutDesigner"):
+            designer = self.iface.openLayoutDesigner(layout)
+            if designer is not None and map_item is not None:
+                designer.layout().setSelectedItem(map_item)
+
+    def _assign_to_layout_map(self) -> None:
+        if not self._selected_theme:
+            return
+        bindings = layout_links.list_layout_bindings(self._project)
+        if not bindings:
+            return
+        labels = [f"{b.layout_name} › {b.map_label}" for b in bindings]
+        choice, ok = QInputDialog.getItem(
+            self,
+            "Assign Theme to Layout Map",
+            f"Bind map frame to theme '{self._selected_theme}':",
+            labels,
+            0,
+            False,
+        )
+        if ok and choice in labels:
+            b = bindings[labels.index(choice)]
+            layout_links.assign_theme_to_map(b.layout_name, b.map_uuid, self._selected_theme, self._project)
+            self._rebuild_layouts_list()
+
+    # ------------------------------------------------------------------
+    # Theme CRUD & Apply
+    # ------------------------------------------------------------------
+
+    def _ask_new_name(self, title: str, label: str, initial: str = "") -> Optional[str]:
+        name, ok = QInputDialog.getText(self, title, label, text=initial)
+        if not ok:
+            return None
+        name = name.strip()
+        if not name:
+            return None
+        if self._project.mapThemeCollection().hasMapTheme(name):
+            QMessageBox.warning(self, title, f"A Map Theme named '{name}' already exists.")
+            return None
+        return name
+
+    def _create_theme(self, blank: bool = False) -> None:
+        title = "New Blank Map Theme" if blank else "New Map Theme from Canvas"
+        name = self._ask_new_name(title, "Theme name:")
+        if not name:
+            return
+        model = self._canvas_tree_model()
+        ok = (
+            theme_model.create_blank_theme(name, self._project)
+            if blank
+            else theme_model.create_theme_from_canvas(name, self._project, model=model)
+        )
+        if ok:
+            self._selected_theme = name
+            self.reload_all()
+
+    def _create_theme_for_active_map(self) -> None:
+        if self.map_combo is None:
+            return
+        item = self.map_combo.currentItem()
+        if not isinstance(item, QgsLayoutItemMap):
+            return
+        name = self._ask_new_name("New Map Theme", "Theme name for this map frame:")
+        if not name:
+            return
+        if theme_model.create_theme_from_canvas(name, self._project, model=self._canvas_tree_model()):
+            layout_links.assign_theme_to_map_item(item, name)
+            self._selected_theme = name
+            self.reload_all()
+
+    def _duplicate_theme(self) -> None:
+        src = self._selected_theme
+        if not src:
+            return
+        name = self._ask_new_name("Duplicate Map Theme", "New theme name:", f"{src} Copy")
+        if name and theme_model.duplicate_theme(src, name, self._project):
+            self._selected_theme = name
+            self.reload_all()
+
+    def _rename_theme(self) -> None:
+        old = self._selected_theme
+        if not old:
+            return
+        new = self._ask_new_name("Rename Map Theme", "New name:", old)
+        if new and theme_model.rename_theme(old, new, self._project):
+            layout_links.rename_theme_in_layouts(old, new, self._project)
+            self._selected_theme = new
+            self.reload_all()
+
+    def _delete_theme(self) -> None:
+        name = self._selected_theme
+        if not name:
+            return
+        used = layout_links.layouts_using_theme(name, self._project)
+        msg = f"Delete Map Theme '{name}'?"
+        if used:
+            msg += f"\n\nNote: {len(used)} Print Layout map frame(s) currently reference this theme."
+        yes = qt_enum(QMessageBox, "StandardButton", "Yes")
+        no = qt_enum(QMessageBox, "StandardButton", "No")
+        if QMessageBox.question(self, "Delete Map Theme", msg, yes | no, no) != yes:
+            return
+        if theme_model.delete_theme(name, self._project):
+            self._selected_theme = ""
+            self.reload_all()
+
+    def _canvas_tree_model(self):
+        view = self.iface.layerTreeView() if self.iface is not None and hasattr(self.iface, "layerTreeView") else None
+        return view.layerTreeModel() if view is not None and hasattr(view, "layerTreeModel") else None
+
+    def _apply_to_canvas(self) -> None:
+        if not self._selected_theme:
+            return
+        theme_model.apply_theme_to_canvas(self._selected_theme, self._project, model=self._canvas_tree_model())
