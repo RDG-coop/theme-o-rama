@@ -1,0 +1,30 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify tag matches metadata.txt version
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          META_VER="$(sed -n 's/^version=//p' theme_organizer/metadata.txt)"
+          if [ "$TAG_VER" != "$META_VER" ]; then
+            echo "Tag version ($TAG_VER) != metadata.txt version ($META_VER)"
+            exit 1
+          fi
+      - name: Build plugin zip
+        run: make package
+      - name: Upload release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/theme_organizer-*.zip
+          generate_release_notes: true

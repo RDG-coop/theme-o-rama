@@ -350,8 +350,8 @@ class ThemeOrganizerTests(unittest.TestCase):
         QApplication.processEvents()
         assert main_w.bulk_sel_label.text() == "2 selected"
         combo.setFocus()
-        c_pt = combo.rect().center().toPointF()
-        c_gp = combo.mapToGlobal(combo.rect().center()).toPointF()
+        c_pt = QPointF(combo.rect().center())
+        c_gp = QPointF(combo.mapToGlobal(combo.rect().center()))
         QApplication.sendEvent(combo, QEvent(qt_enum(QEvent, "Type", "Enter")))
         QApplication.sendEvent(
             combo,
