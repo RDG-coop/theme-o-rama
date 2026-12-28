@@ -73,14 +73,51 @@ def theme_layer_entries(theme_name: str, project: QgsProject | None = None) -> l
     return entries
 
 
-def _copy_record_group_state(src: QgsMapThemeCollection.MapThemeRecord, dst: QgsMapThemeCollection.MapThemeRecord) -> None:
-    """Preserve group check/expand state metadata when updating layer records in a theme."""
+def _sync_record_group_state(
+    src: QgsMapThemeCollection.MapThemeRecord,
+    dst: QgsMapThemeCollection.MapThemeRecord,
+    project: QgsProject,
+) -> bool:
+    """Keep group check/expand metadata synced with visible layers in `dst`.
+
+    Returns True when `checkedGroupNodes()` changed relative to `src`.
+    """
+    group_changed = False
     if src.hasCheckedStateInfo():
+        visible_lids = {
+            lr.layer().id() for lr in dst.layerRecords() if lr.layer() is not None
+        }
+        old_checked = set(src.checkedGroupNodes())
+        new_checked: set[str] = set()
+
+        def walk_groups(node: QgsLayerTreeGroup, path: tuple[str, ...]) -> tuple[bool, bool]:
+            has_any = False
+            has_vis = False
+            for child in node.children():
+                if isinstance(child, QgsLayerTreeGroup):
+                    c_any, c_vis = walk_groups(child, path + (child.name(),))
+                    has_any = has_any or c_any
+                    has_vis = has_vis or c_vis
+                elif isinstance(child, QgsLayerTreeLayer):
+                    lyr = child.layer()
+                    if lyr is not None:
+                        has_any = True
+                        if lyr.id() in visible_lids:
+                            has_vis = True
+            if path:
+                group_key = "/".join(path)
+                if has_vis or (not has_any and group_key in old_checked):
+                    new_checked.add(group_key)
+            return has_any, has_vis
+
+        walk_groups(project.layerTreeRoot(), ())
+        group_changed = new_checked != old_checked
         dst.setHasCheckedStateInfo(True)
-        dst.setCheckedGroupNodes(src.checkedGroupNodes())
+        dst.setCheckedGroupNodes(new_checked)
     if src.hasExpandedStateInfo():
         dst.setHasExpandedStateInfo(True)
         dst.setExpandedGroupNodes(src.expandedGroupNodes())
+    return group_changed
 
 
 def set_layer_in_theme(
@@ -125,7 +162,7 @@ def set_layer_in_theme(
 
     updated = QgsMapThemeCollection.MapThemeRecord()
     updated.setLayerRecords(records)
-    _copy_record_group_state(old, updated)
+    _sync_record_group_state(old, updated, qp)
     themes.update(theme_name, updated)
     return True
 
@@ -180,12 +217,13 @@ def set_layers_in_theme(
             if row_changed:
                 changed += 1
 
-    if changed:
-        rec = QgsMapThemeCollection.MapThemeRecord()
-        rec.setLayerRecords([by_lid[lid] for lid in ordered_lids if lid in by_lid])
-        _copy_record_group_state(old, rec)
+    rec = QgsMapThemeCollection.MapThemeRecord()
+    rec.setLayerRecords([by_lid[lid] for lid in ordered_lids if lid in by_lid])
+    group_changed = _sync_record_group_state(old, rec, qp)
+    if changed or group_changed:
         themes.update(theme_name, rec)
-    return changed
+        return changed if changed else 1
+    return 0
 
 
 def invert_layers_in_theme(
@@ -297,7 +335,7 @@ def duplicate_theme(source_name: str, target_name: str, project: QgsProject | No
     src = themes.mapThemeState(source_name)
     copy = QgsMapThemeCollection.MapThemeRecord()
     copy.setLayerRecords(list(src.layerRecords()))
-    _copy_record_group_state(src, copy)
+    _sync_record_group_state(src, copy, qp)
     themes.insert(target_name, copy)
     return bool(themes.hasMapTheme(target_name))
 
@@ -319,6 +357,36 @@ def delete_theme(theme_name: str, project: QgsProject | None = None) -> bool:
         return False
     themes.removeMapTheme(theme_name)
     return True
+
+
+def add_named_style_to_layers(
+    layer_ids: list[str] | tuple[str, ...] | set[str],
+    style_name: str,
+    *,
+    source_by_lid: dict[str, str] | None = None,
+    project: QgsProject | None = None,
+) -> list[str]:
+    """Add `style_name` to each layer's `styleManager()` offline without changing `currentStyle()`.
+
+    Clones the style named in `source_by_lid[lid]` (or the layer's current style if omitted).
+    Returns the list of layer IDs where `style_name` was newly added.
+    """
+    qp = project or QgsProject.instance()
+    clean = style_name.strip()
+    if not clean or not layer_ids:
+        return []
+    added: list[str] = []
+    for lid in layer_ids:
+        lyr = qp.mapLayer(lid)
+        mgr = lyr.styleManager() if lyr is not None and hasattr(lyr, "styleManager") else None
+        if mgr is None or clean in mgr.styles():
+            continue
+        src_name = (source_by_lid or {}).get(lid) or mgr.currentStyle()
+        src = mgr.style(src_name) if src_name and src_name in mgr.styles() else None
+        ok = mgr.addStyle(clean, src) if src is not None else mgr.addStyleFromLayer(clean)
+        if ok:
+            added.append(lid)
+    return added
 
 
 def apply_theme_to_canvas(

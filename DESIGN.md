@@ -32,7 +32,7 @@ The same `ThemeOrganizerWidget` works in **two places**:
 |     [x] Parcels                | [ Dashed Gray                v ] |
 +-------------------------------------------------------------------+
 | 0 selected          [Show] [Hide] [Toggle] [Isolate] [Inv] [Vis v]|
-| > Bulk Edit (Style + Apply Style + To Themes...)                  |
+| > Bulk Edit (Style + Apply Style + New Style... + To Themes...)     |
 +-------------------------------------------------------------------+
 | v Used in Layouts (2 map frames)                                  |
 |   - Phasing Sheet  > Map 1 (Existing)       [Double-click open]   |
@@ -59,6 +59,7 @@ Keep PyQGIS theme & layout logic decoupled from Qt widgets so the model layer ca
 | `theme_organizer/qt_compat.py` | Dual PyQt5 (QGIS 3.34+) / PyQt6 (QGIS 4.x) shims (`QAction`, `exec_compat`, `qt_enum`). |
 | `theme_organizer/theme_model.py` | Pure `QgsMapThemeCollection` CRUD: read theme entries (`layer_id -> (visible, style)`), toggle layer visibility, set `currentStyle`, create/duplicate/rename/delete themes without touching canvas state. |
 | `theme_organizer/layout_links.py` | Scan `QgsProject.instance().layoutManager().printLayouts()` for `QgsLayoutItemMap` bindings, reassign a map item's theme, and trigger `item.refresh()` on affected layouts. |
+| `theme_organizer/style_icons.py` | Render Layers-panel-style symbology preview icons (`QgsSymbolLayerUtils.symbolPreviewPixmap`, multi-rule 2x2 grids, raster color gradients, opacity) for any named style without mutating the canvas. |
 | `theme_organizer/theme_widget.py` | `ThemeOrganizerWidget(QWidget)` + layer/style tree widget shared by both the main window dock and each Layout Designer dock. |
 | `theme_organizer/plugin.py` | Plugin entry (`initGui` / `unload`), `iface.layoutDesignerOpened` / `layoutDesignerWillBeClosed` / `openLayoutDesigners()` hooks, tabified `Item Properties` docking, `View > Panels` action, and `_disposed` cleanup. |
 

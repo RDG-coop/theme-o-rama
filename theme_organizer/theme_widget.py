@@ -26,15 +26,26 @@ from qgis.PyQt.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
-from qgis.core import QgsApplication, QgsIconUtils, QgsLayout, QgsLayoutItemMap, QgsLayoutItemRegistry, QgsProject
+from qgis.core import QgsApplication, QgsLayout, QgsLayoutItemMap, QgsLayoutItemRegistry, QgsProject
 from qgis.gui import QgsCollapsibleGroupBox, QgsFilterLineEdit, QgsLayoutItemComboBox
 
-from . import layout_links, theme_model
+from . import layout_links, style_icons, theme_model
 from .qt_compat import QAction, exec_compat, is_deleted, qt_enum
 
 _ROLE_KIND = qt_enum(Qt, "ItemDataRole", "UserRole")
 _ROLE_ID = _ROLE_KIND + 1
+_ADD_STYLE_SENTINEL = "__theme_organizer_add_style__"
 _NO_THEME_LABEL = "(Follows main map canvas)"
+
+
+def _combo_style_name(combo) -> Optional[str]:
+    """Return the active real named style from a row's style combo box."""
+    if not isinstance(combo, QComboBox) or not combo.isEnabled():
+        return None
+    if combo.currentData() == _ADD_STYLE_SENTINEL:
+        prev = combo.property("_prev_style")
+        return str(prev) if prev else None
+    return combo.currentText()
 
 
 def _theme_icon(name: str, fallback: str = "mActionShowAllLayers.svg"):
@@ -42,6 +53,17 @@ def _theme_icon(name: str, fallback: str = "mActionShowAllLayers.svg"):
     if icon is not None and not icon.isNull():
         return icon
     return QgsApplication.getThemeIcon(fallback)
+
+
+class _NoWheelComboBox(QComboBox):
+    """Ignore mouse wheel events while closed so scrolling lists never alters selections."""
+
+    def wheelEvent(self, event) -> None:
+        view = self.view()
+        if view is not None and view.isVisible():
+            super().wheelEvent(event)
+        else:
+            event.ignore()
 
 
 class ThemeOrganizerWidget(QWidget):
@@ -55,6 +77,8 @@ class ThemeOrganizerWidget(QWidget):
         layout: Optional[QgsLayout] = None,
         project: Optional[QgsProject] = None,
         parent: Optional[QWidget] = None,
+        *,
+        defer_load: bool = False,
     ) -> None:
         super().__init__(parent)
         if mode not in ("main", "layout"):
@@ -71,8 +95,11 @@ class ThemeOrganizerWidget(QWidget):
         )
         self._disposed = False
         self._reloading = False
+        self._needs_initial_load = bool(defer_load)
         self._selected_theme = ""
         self._expanded_groups: dict[tuple[str, ...], bool] = {}
+        self._expected_checks: dict[tuple, object] = {}
+        self._pending_tree_rebuild = False
         self._style_mgr_conns: list[tuple[object, object, object]] = []
         self._project_conns: list[tuple[object, object]] = []
 
@@ -81,11 +108,31 @@ class ThemeOrganizerWidget(QWidget):
         self._reload_timer.setInterval(80)
         self._reload_timer.timeout.connect(self.reload_all)
 
+        self._tree_sync_timer = QTimer(self)
+        self._tree_sync_timer.setSingleShot(True)
+        self._tree_sync_timer.setInterval(0)
+        self._tree_sync_timer.timeout.connect(self._flush_tree_sync)
+
         self._build_ui()
         self._connect_signals()
+        if not defer_load:
+            self.reload_all()
+            if self.mode == "layout":
+                self._sync_from_selected_layout_item()
+
+    def ensure_loaded(self) -> None:
+        """Populate themes and layer icons on first display when constructed with `defer_load=True`."""
+        if self._disposed or not self._needs_initial_load:
+            return
+        self._needs_initial_load = False
         self.reload_all()
         if self.mode == "layout":
             self._sync_from_selected_layout_item()
+
+    def showEvent(self, event) -> None:  # noqa: N802 (Qt's name)
+        super().showEvent(event)
+        if self._needs_initial_load and not self._disposed:
+            QTimer.singleShot(0, self.ensure_loaded)
 
     # ------------------------------------------------------------------
     # UI helpers
@@ -164,7 +211,7 @@ class ThemeOrganizerWidget(QWidget):
             row2 = QHBoxLayout()
             row2.setSpacing(4)
             row2.addWidget(QLabel("Uses theme:"))
-            self.frame_theme_combo = QComboBox(frame_box)
+            self.frame_theme_combo = _NoWheelComboBox(frame_box)
             self.frame_theme_combo.setToolTip("Assign a Map Theme to this layout map frame")
             row2.addWidget(self.frame_theme_combo, 1)
             self.new_for_frame_btn = self._make_icon_btn(
@@ -182,7 +229,7 @@ class ThemeOrganizerWidget(QWidget):
         theme_row = QHBoxLayout()
         theme_row.setSpacing(3)
         theme_row.addWidget(QLabel("Theme:"))
-        self.theme_combo = QComboBox(self)
+        self.theme_combo = _NoWheelComboBox(self)
         self.theme_combo.setMinimumWidth(110)
         self.theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
         theme_row.addWidget(self.theme_combo, 1)
@@ -231,7 +278,7 @@ class ThemeOrganizerWidget(QWidget):
         self.filter_edit.textChanged.connect(self._rebuild_layer_tree)
         filter_row.addWidget(self.filter_edit, 1)
 
-        self.filter_vis_combo = QComboBox(self)
+        self.filter_vis_combo = _NoWheelComboBox(self)
         self.filter_vis_combo.setToolTip("Filter layers by visibility inside the selected theme")
         self.filter_vis_combo.addItem("All Layers", "all")
         self.filter_vis_combo.addItem("Visible in Theme", "visible")
@@ -256,6 +303,7 @@ class ThemeOrganizerWidget(QWidget):
         header.setSectionResizeMode(0, stretch_mode)
         header.setSectionResizeMode(1, contents_mode)
         self.layer_tree.itemChanged.connect(self._on_tree_item_changed)
+        self.layer_tree.itemDoubleClicked.connect(self._on_tree_item_double_clicked)
         self.layer_tree.itemSelectionChanged.connect(self._update_bulk_controls)
         self.layer_tree.customContextMenuRequested.connect(self._show_tree_context_menu)
         self.layer_tree.itemExpanded.connect(lambda it: self._record_group_expanded(it, True))
@@ -323,7 +371,7 @@ class ThemeOrganizerWidget(QWidget):
         bulk_style_row = QHBoxLayout()
         bulk_style_row.setSpacing(4)
         bulk_style_row.addWidget(QLabel("Style:"))
-        self.bulk_style_combo = QComboBox(self.bulk_group)
+        self.bulk_style_combo = _NoWheelComboBox(self.bulk_group)
         self.bulk_style_combo.setToolTip("Named style to apply to selected (or visible filtered) layers")
         bulk_style_row.addWidget(self.bulk_style_combo, 1)
 
@@ -334,6 +382,15 @@ class ThemeOrganizerWidget(QWidget):
         )
         self.bulk_apply_style_btn.clicked.connect(self._bulk_apply_style)
         bulk_style_row.addWidget(self.bulk_apply_style_btn)
+
+        self.new_style_btn = self._make_icon_btn(
+            "mActionAdd.svg",
+            "New Style…",
+            "Create a new named style on selected (or visible filtered) layers without changing the canvas",
+            self._prompt_add_named_style,
+            text_beside_icon=True,
+        )
+        bulk_style_row.addWidget(self.new_style_btn)
 
         self.push_themes_btn = self._make_icon_btn(
             "mActionDuplicateLayout.svg",
@@ -418,6 +475,11 @@ class ThemeOrganizerWidget(QWidget):
     def _watch_layer_styles(self) -> None:
         self._disconnect_style_managers()
         for lyr in self._project.mapLayers().values():
+            for name in ("rendererChanged", "opacityChanged", "styleChanged"):
+                sig = getattr(lyr, name, None)
+                if sig is not None:
+                    sig.connect(self._schedule_reload)
+                    self._style_mgr_conns.append((sig, self._schedule_reload, lyr))
             mgr = lyr.styleManager() if hasattr(lyr, "styleManager") else None
             if mgr is None or is_deleted(mgr):
                 continue
@@ -436,6 +498,11 @@ class ThemeOrganizerWidget(QWidget):
             self._reload_timer.stop()
         except RuntimeError:
             pass
+        try:
+            self._tree_sync_timer.stop()
+        except RuntimeError:
+            pass
+        self._expected_checks.clear()
         self._disconnect_style_managers()
         for sig, slot in self._project_conns:
             try:
@@ -443,6 +510,13 @@ class ThemeOrganizerWidget(QWidget):
             except (TypeError, RuntimeError):
                 pass
         self._project_conns.clear()
+        if not is_deleted(self.layer_tree):
+            try:
+                self.layer_tree.blockSignals(True)
+                self.layer_tree.clear()
+                self.layer_tree.blockSignals(False)
+            except RuntimeError:
+                pass
 
     # ------------------------------------------------------------------
     # Refresh & synchronization
@@ -476,6 +550,7 @@ class ThemeOrganizerWidget(QWidget):
         """Synchronize theme lists, layer rows, bulk controls, and layout usage from QGIS state."""
         if self._disposed or is_deleted(self):
             return
+        self._needs_initial_load = False
         self._reloading = True
         try:
             themes = theme_model.list_themes(self._project)
@@ -667,6 +742,7 @@ class ThemeOrganizerWidget(QWidget):
         self.bulk_style_combo.setEnabled(has_theme and bool(styles))
         self.bulk_style_combo.blockSignals(False)
         self.bulk_apply_style_btn.setEnabled(has_theme and bool(styles) and bool(style_targets))
+        self.new_style_btn.setEnabled(bool(style_targets or filtered))
         other_themes = [t for t in theme_model.list_themes(self._project) if t != self._selected_theme]
         self.push_themes_btn.setEnabled(has_sel and bool(other_themes))
 
@@ -680,14 +756,45 @@ class ThemeOrganizerWidget(QWidget):
             if isinstance(path, tuple):
                 self._expanded_groups[path] = expanded
 
+    def _restore_scroll(self, value: int) -> None:
+        if self._disposed or is_deleted(self.layer_tree):
+            return
+        vbar = self.layer_tree.verticalScrollBar()
+        if vbar is not None and not is_deleted(vbar):
+            vbar.setValue(min(value, vbar.maximum()))
+
+    def _schedule_tree_sync(self, *, rebuild: bool) -> None:
+        if self._disposed:
+            return
+        if rebuild:
+            self._pending_tree_rebuild = True
+        if not is_deleted(self._tree_sync_timer):
+            self._tree_sync_timer.start()
+
+    def _flush_tree_sync(self) -> None:
+        if self._disposed or is_deleted(self.layer_tree):
+            return
+        if self._pending_tree_rebuild:
+            self._pending_tree_rebuild = False
+            self._rebuild_layer_tree()
+        else:
+            self._sync_group_checkstates()
+            self._update_bulk_controls()
+
     def _rebuild_layer_tree(self) -> None:
         if self._disposed or is_deleted(self.layer_tree):
             return
+        self._pending_tree_rebuild = False
+        if not is_deleted(self._tree_sync_timer):
+            self._tree_sync_timer.stop()
+        vbar = self.layer_tree.verticalScrollBar()
+        scroll_val = vbar.value() if vbar is not None else 0
         was_reloading = self._reloading
         self._reloading = True
         self.layer_tree.blockSignals(True)
         try:
             selected_lids = set(self.selected_layer_ids())
+            self._expected_checks.clear()
             self.layer_tree.clear()
             theme_name = self._selected_theme
             entries = theme_model.theme_layer_entries(theme_name, self._project)
@@ -747,12 +854,13 @@ class ThemeOrganizerWidget(QWidget):
                 row.setData(0, _ROLE_ID, entry.layer_id)
                 lyr = self._project.mapLayer(entry.layer_id)
                 if lyr is not None:
-                    lyr_icon = QgsIconUtils.iconForLayer(lyr)
-                    if lyr_icon is not None and not lyr_icon.isNull():
-                        row.setIcon(0, lyr_icon)
+                    row.setIcon(0, style_icons.style_icon_for_layer(lyr, entry.style_name))
                 flags = enabled_flag | selectable_flag | (check_flag if theme_name else qt_enum(Qt, "ItemFlag", "NoItemFlags"))
                 row.setFlags(flags)
-                row.setCheckState(0, checked if entry.visible else unchecked)
+                row_state = checked if entry.visible else unchecked
+                row.setCheckState(0, row_state)
+                if theme_name:
+                    self._expected_checks[("layer", entry.layer_id)] = row_state
                 if parent is None:
                     self.layer_tree.addTopLevelItem(row)
                 else:
@@ -762,17 +870,27 @@ class ThemeOrganizerWidget(QWidget):
                 if entry.layer_id in selected_lids:
                     row.setSelected(True)
 
-                combo = QComboBox(self.layer_tree)
+                combo = _NoWheelComboBox(self.layer_tree)
+                # Keep focus on layer_tree so Qt's item-view never treats combo focus as ClearAndSelect on one row.
+                combo.setFocusPolicy(qt_enum(Qt, "FocusPolicy", "NoFocus"))
                 if entry.available_styles:
-                    combo.addItems(list(entry.available_styles))
+                    for st_name in entry.available_styles:
+                        combo.addItem(style_icons.style_icon_for_layer(lyr, st_name), st_name)
                     if entry.style_name in entry.available_styles:
                         combo.setCurrentText(entry.style_name)
+                    combo.setProperty("_prev_style", combo.currentText())
+                    combo.insertSeparator(combo.count())
+                    combo.addItem(_theme_icon("mActionAdd.svg"), "Add Style…", _ADD_STYLE_SENTINEL)
                     combo.setEnabled(bool(theme_name))
                 else:
                     combo.addItem("(none)")
                     combo.setEnabled(False)
-                combo.currentTextChanged.connect(
-                    lambda style, lid=entry.layer_id, it=row: self._on_style_combo_changed(lid, it, style)
+                combo.currentIndexChanged.connect(
+                    lambda _idx, c=combo, lid=entry.layer_id, it=row: self._on_style_combo_changed(c, lid, it)
+                )
+                combo.setContextMenuPolicy(qt_enum(Qt, "ContextMenuPolicy", "CustomContextMenu"))
+                combo.customContextMenuRequested.connect(
+                    lambda cpos, c=combo, it=row, lid=entry.layer_id: self._show_combo_context_menu(c, it, lid, cpos)
                 )
                 self.layer_tree.setItemWidget(row, 1, combo)
 
@@ -780,25 +898,47 @@ class ThemeOrganizerWidget(QWidget):
                 for path, g_item in group_nodes.items():
                     states = group_children.get(path, [])
                     if states and all(states):
-                        g_item.setCheckState(0, checked)
+                        g_state = checked
                     elif any(states):
-                        g_item.setCheckState(0, partial)
+                        g_state = partial
                     else:
-                        g_item.setCheckState(0, unchecked)
+                        g_state = unchecked
+                    g_item.setCheckState(0, g_state)
+                    self._expected_checks[("group", path)] = g_state
         finally:
             self.layer_tree.blockSignals(False)
             self._reloading = was_reloading
+        self._restore_scroll(scroll_val)
+        QTimer.singleShot(0, lambda v=scroll_val: self._restore_scroll(v))
         self._update_bulk_controls()
 
     def _on_tree_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
         if self._disposed or self._reloading or column != 0 or not self._selected_theme:
             return
+        # Ignore DecorationRole/FontRole/ToolTipRole updates and never call item.setData() or
+        # tree.clear() synchronously inside QTreeWidgetItem::setData(), or Qt C++ crashes on
+        # mutated/freed QTreeWidgetItem state once itemChanged returns.
         kind = item.data(0, _ROLE_KIND)
+        ident = item.data(0, _ROLE_ID)
+        if kind == "layer":
+            key = ("layer", str(ident or ""))
+        elif kind == "group" and isinstance(ident, tuple):
+            key = ("group", ident)
+        else:
+            return
+
+        prev_state = self._expected_checks.get(key)
+        cur_state = item.checkState(0)
+        if prev_state is None or cur_state == prev_state:
+            return
+        self._expected_checks[key] = cur_state
+
         checked_val = qt_enum(Qt, "CheckState", "Checked")
-        is_on = item.checkState(0) == checked_val
+        is_on = cur_state == checked_val
+        vis_filtered = str(self.filter_vis_combo.currentData() or "all") != "all"
 
         if kind == "layer":
-            lid = str(item.data(0, _ROLE_ID) or "")
+            lid = str(ident or "")
             selected = self.selected_layer_ids()
             target_lids = selected if (len(selected) > 1 and lid in selected) else [lid]
             style_by_lid: dict[str, Optional[str]] = {}
@@ -806,7 +946,7 @@ class ThemeOrganizerWidget(QWidget):
                 it_lid = str(it.data(0, _ROLE_ID) or "")
                 if it_lid in target_lids:
                     combo = self.layer_tree.itemWidget(it, 1)
-                    style_by_lid[it_lid] = combo.currentText() if isinstance(combo, QComboBox) and combo.isEnabled() else None
+                    style_by_lid[it_lid] = _combo_style_name(combo)
             updates = {tid: (is_on, style_by_lid.get(tid)) for tid in target_lids}
             self._reloading = True
             try:
@@ -814,11 +954,7 @@ class ThemeOrganizerWidget(QWidget):
                 layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
             finally:
                 self._reloading = False
-            if len(target_lids) > 1:
-                self._rebuild_layer_tree()
-            else:
-                self._sync_group_checkstates()
-                self._update_bulk_controls()
+            self._schedule_tree_sync(rebuild=(len(target_lids) > 1 or vis_filtered))
         elif kind == "group":
             updates = self._collect_group_updates(item, is_on)
             if updates:
@@ -828,7 +964,7 @@ class ThemeOrganizerWidget(QWidget):
                     layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
                 finally:
                     self._reloading = False
-                self._rebuild_layer_tree()
+                self._schedule_tree_sync(rebuild=True)
 
     def _collect_group_updates(self, group_item: QTreeWidgetItem, visible: bool) -> dict[str, tuple[bool, Optional[str]]]:
         updates: dict[str, tuple[bool, Optional[str]]] = {}
@@ -838,7 +974,7 @@ class ThemeOrganizerWidget(QWidget):
             if ckind == "layer":
                 lid = str(child.data(0, _ROLE_ID) or "")
                 combo = self.layer_tree.itemWidget(child, 1)
-                style_name = combo.currentText() if isinstance(combo, QComboBox) and combo.isEnabled() else None
+                style_name = _combo_style_name(combo)
                 updates[lid] = (visible, style_name)
             elif ckind == "group":
                 updates.update(self._collect_group_updates(child, visible))
@@ -859,11 +995,15 @@ class ThemeOrganizerWidget(QWidget):
                     states.extend(walk(item.child(i)))
                 if item.data(0, _ROLE_KIND) == "group":
                     if states and all(states):
-                        item.setCheckState(0, checked)
+                        g_state = checked
                     elif any(states):
-                        item.setCheckState(0, partial)
+                        g_state = partial
                     else:
-                        item.setCheckState(0, unchecked)
+                        g_state = unchecked
+                    item.setCheckState(0, g_state)
+                    path = item.data(0, _ROLE_ID)
+                    if isinstance(path, tuple):
+                        self._expected_checks[("group", path)] = g_state
                 return states
 
             for i in range(self.layer_tree.topLevelItemCount()):
@@ -871,9 +1011,34 @@ class ThemeOrganizerWidget(QWidget):
         finally:
             self.layer_tree.blockSignals(False)
 
-    def _on_style_combo_changed(self, layer_id: str, item: QTreeWidgetItem, style_name: str) -> None:
-        if self._disposed or self._reloading or not self._selected_theme or not style_name:
+    def _on_style_combo_changed(self, combo: QComboBox, layer_id: str, item: QTreeWidgetItem) -> None:
+        if (
+            self._disposed
+            or self._reloading
+            or not self._selected_theme
+            or is_deleted(combo)
+            or is_deleted(item)
+        ):
             return
+        if combo.currentData() == _ADD_STYLE_SENTINEL:
+            prev_style = str(combo.property("_prev_style") or "")
+            combo.blockSignals(True)
+            try:
+                if prev_style:
+                    combo.setCurrentText(prev_style)
+                elif combo.count() > 0:
+                    combo.setCurrentIndex(0)
+            finally:
+                combo.blockSignals(False)
+            selected = self.selected_layer_ids()
+            targets = selected if (len(selected) > 1 and layer_id in selected) else [layer_id]
+            QTimer.singleShot(0, lambda t=targets: self._prompt_add_named_style(targets=t))
+            return
+
+        style_name = combo.currentText()
+        if not style_name:
+            return
+        combo.setProperty("_prev_style", style_name)
         checked = qt_enum(Qt, "CheckState", "Checked")
         selected = self.selected_layer_ids()
         multi_selected = len(selected) > 1 and layer_id in selected
@@ -899,6 +1064,7 @@ class ThemeOrganizerWidget(QWidget):
                         item.setCheckState(0, checked)
                     finally:
                         self.layer_tree.blockSignals(False)
+                    self._expected_checks[("layer", layer_id)] = checked
                 theme_model.set_layer_in_theme(
                     self._selected_theme,
                     layer_id,
@@ -906,14 +1072,13 @@ class ThemeOrganizerWidget(QWidget):
                     style_name=style_name,
                     project=self._project,
                 )
+                lyr = self._project.mapLayer(layer_id)
+                if lyr is not None:
+                    item.setIcon(0, style_icons.style_icon_for_layer(lyr, style_name))
             layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
         finally:
             self._reloading = False
-        if multi_selected:
-            self._rebuild_layer_tree()
-        else:
-            self._sync_group_checkstates()
-            self._update_bulk_controls()
+        self._schedule_tree_sync(rebuild=multi_selected)
 
     # ------------------------------------------------------------------
     # Bulk visibility & style actions
@@ -947,6 +1112,25 @@ class ThemeOrganizerWidget(QWidget):
     def _show_tree_context_menu(self, pos) -> None:
         if self._disposed or not self._selected_theme:
             return
+        clicked = self.layer_tree.itemAt(pos)
+        clicked_lid = (
+            str(clicked.data(0, _ROLE_ID) or "")
+            if clicked is not None and clicked.data(0, _ROLE_KIND) == "layer"
+            else ""
+        )
+        self._open_tree_context_menu(self.layer_tree.viewport().mapToGlobal(pos), clicked_layer_id=clicked_lid)
+
+    def _show_combo_context_menu(self, combo: QComboBox, item: QTreeWidgetItem, layer_id: str, pos) -> None:
+        if self._disposed or not self._selected_theme or is_deleted(combo) or is_deleted(item):
+            return
+        if not item.isSelected():
+            self.layer_tree.clearSelection()
+            item.setSelected(True)
+        self._open_tree_context_menu(combo.mapToGlobal(pos), clicked_layer_id=layer_id)
+
+    def _open_tree_context_menu(self, global_pos, *, clicked_layer_id: str = "") -> None:
+        if self._disposed or not self._selected_theme:
+            return
         menu = QMenu(self)
         sel = self.selected_layer_ids()
         if sel:
@@ -959,9 +1143,22 @@ class ThemeOrganizerWidget(QWidget):
                 style_sub = menu.addMenu(_theme_icon("symbologyEdit.svg"), "Set Named Style on Selected")
                 for st in styles:
                     style_sub.addAction(st, lambda _=False, s=st: self._apply_style_to_layers(sel, s))
+            menu.addAction(
+                _theme_icon("mActionAdd.svg"),
+                "Add Named Style…",
+                self._prompt_add_named_style,
+            )
+            target_lid = clicked_layer_id or sel[0]
+            if target_lid:
+                prop_act = menu.addAction(
+                    _theme_icon("symbologyEdit.svg"),
+                    "Layer Properties…",
+                    lambda _=False, lid=target_lid: self._open_layer_properties(lid),
+                )
+                prop_act.setEnabled(self.iface is not None and hasattr(self.iface, "showLayerProperties"))
             menu.addSeparator()
         menu.addAction(_theme_icon("mActionInvertSelection.svg"), "Invert Visibility (Filtered)", self.invert_filtered)
-        exec_compat(menu, self.layer_tree.viewport().mapToGlobal(pos))
+        exec_compat(menu, global_pos)
 
     def show_selected(self) -> None:
         self._set_selected_visible(True)
@@ -1033,6 +1230,116 @@ class ThemeOrganizerWidget(QWidget):
             if it.checkState(0) == qt_enum(Qt, "CheckState", "Checked")
         ]
         self._apply_style_to_layers(targets, style_name)
+
+    def _add_named_style_to_selection(self, layer_ids: list[str], style_name: str) -> list[str]:
+        """Add `style_name` offline to `layer_ids` and assign it in the active theme."""
+        clean = style_name.strip()
+        if not clean or not layer_ids:
+            return []
+        source_by_lid: dict[str, str] = {}
+        for it in self._iter_layer_items():
+            lid = str(it.data(0, _ROLE_ID) or "")
+            if lid in layer_ids:
+                combo = self.layer_tree.itemWidget(it, 1)
+                st = _combo_style_name(combo)
+                if st:
+                    source_by_lid[lid] = st
+        added = theme_model.add_named_style_to_layers(
+            layer_ids, clean, source_by_lid=source_by_lid, project=self._project
+        )
+        if self._selected_theme:
+            theme_model.bulk_set_style(self._selected_theme, layer_ids, clean, project=self._project)
+            layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
+        self._rebuild_layer_tree()
+        return added
+
+    def _prompt_add_named_style(
+        self, _checked: bool = False, *, targets: Optional[list[str]] = None
+    ) -> None:
+        if self._disposed:
+            return
+        if targets is None:
+            sel = self.selected_layer_ids()
+            targets = sel if sel else [
+                str(it.data(0, _ROLE_ID) or "")
+                for it in self._iter_layer_items()
+                if it.checkState(0) == qt_enum(Qt, "CheckState", "Checked")
+            ]
+            if not targets:
+                targets = self.filtered_layer_ids()
+        if not targets:
+            return
+        name, ok = QInputDialog.getText(
+            self,
+            "Add Named Style",
+            f"New named style for {len(targets)} layer(s):",
+        )
+        if ok and name.strip():
+            self._add_named_style_to_selection(targets, name.strip())
+
+    def _theme_style_for_layer(self, layer_id: str) -> str:
+        for it in self._iter_layer_items():
+            if str(it.data(0, _ROLE_ID) or "") == layer_id:
+                combo = self.layer_tree.itemWidget(it, 1)
+                st = _combo_style_name(combo)
+                if st:
+                    return st
+        if self._selected_theme:
+            for e in theme_model.theme_layer_entries(self._selected_theme, self._project):
+                if e.layer_id == layer_id:
+                    return e.style_name
+        return ""
+
+    def _on_tree_item_double_clicked(self, item: QTreeWidgetItem, column: int) -> None:
+        if self._disposed or column != 0 or item is None or item.data(0, _ROLE_KIND) != "layer":
+            return
+        lid = str(item.data(0, _ROLE_ID) or "")
+        if lid:
+            QTimer.singleShot(0, lambda layer_id=lid: self._open_layer_properties(layer_id))
+
+    def _open_layer_properties(self, layer_id: str) -> None:
+        """Open Layer Properties with the theme's named style pre-selected, restoring canvas afterward."""
+        if self._disposed or self.iface is None or not hasattr(self.iface, "showLayerProperties"):
+            return
+        lyr = self._project.mapLayer(layer_id)
+        if lyr is None:
+            return
+
+        mgr = lyr.styleManager() if hasattr(lyr, "styleManager") else None
+        prev_style = mgr.currentStyle() if mgr is not None else ""
+        theme_style = self._theme_style_for_layer(layer_id)
+        switched = False
+
+        if mgr is not None and theme_style and theme_style != prev_style and theme_style in mgr.styles():
+            self._reloading = True
+            try:
+                switched = bool(mgr.setCurrentStyle(theme_style))
+            finally:
+                self._reloading = False
+
+        try:
+            self.iface.showLayerProperties(lyr, "mOptsPage_Style")
+        finally:
+            if not self._disposed and not is_deleted(lyr):
+                mgr2 = lyr.styleManager() if hasattr(lyr, "styleManager") else None
+                if (
+                    switched
+                    and mgr2 is not None
+                    and prev_style
+                    and prev_style in mgr2.styles()
+                    and mgr2.currentStyle() == theme_style
+                ):
+                    self._reloading = True
+                    try:
+                        mgr2.setCurrentStyle(prev_style)
+                    finally:
+                        self._reloading = False
+
+        if self._disposed:
+            return
+        if self._selected_theme:
+            layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
+        self.reload_all()
 
     def _push_selection_to_themes(self) -> None:
         sel = self.selected_layer_ids()

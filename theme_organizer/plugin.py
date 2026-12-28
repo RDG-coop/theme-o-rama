@@ -50,7 +50,7 @@ class ThemeOrganizerPlugin:
         self.iface.addPluginToMenu(self.PLUGIN_NAME, self._action)
         self.iface.addToolBarIcon(self._action)
 
-        self._main_panel = ThemeOrganizerWidget(mode="main", iface=self.iface)
+        self._main_panel = ThemeOrganizerWidget(mode="main", iface=self.iface, defer_load=True)
         self._main_dock = QgsDockWidget(self.PLUGIN_NAME, self.iface.mainWindow())
         self._main_dock.setObjectName("ThemeOrganizerMainDock")
         left = qt_enum(Qt, "DockWidgetArea", "LeftDockWidgetArea")
@@ -90,19 +90,30 @@ class ThemeOrganizerPlugin:
         for key in list(self._layout_docks):
             self._detach_by_key(key)
 
-        if self._main_panel is not None:
-            if not is_deleted(self._main_panel):
-                self._main_panel.cleanup()
-            self._main_panel = None
-
-        if self._main_dock is not None:
+        if self._main_dock is not None and not is_deleted(self._main_dock):
+            try:
+                self._main_dock.visibilityChanged.disconnect(self._on_main_dock_visibility)
+            except (TypeError, RuntimeError):
+                pass
+            try:
+                self._main_dock.hide()
+                self._main_dock.setWidget(None)
+            except RuntimeError:
+                pass
             try:
                 self.iface.removeDockWidget(self._main_dock)
             except RuntimeError:
                 pass
             if not is_deleted(self._main_dock):
                 self._main_dock.deleteLater()
-            self._main_dock = None
+        self._main_dock = None
+
+        if self._main_panel is not None:
+            if not is_deleted(self._main_panel):
+                self._main_panel.cleanup()
+                self._main_panel.setParent(None)
+                self._main_panel.deleteLater()
+            self._main_panel = None
 
         if self._action is not None:
             try:
@@ -120,12 +131,17 @@ class ThemeOrganizerPlugin:
             return
         self._main_dock.setVisible(checked)
         if checked:
+            if self._main_panel is not None and not is_deleted(self._main_panel):
+                self._main_panel.ensure_loaded()
             self._main_dock.raise_()
 
     def _on_main_dock_visibility(self, visible: bool) -> None:
-        if self._disposed or self._action is None or is_deleted(self._action):
+        if self._disposed:
             return
-        self._action.setChecked(visible)
+        if visible and self._main_panel is not None and not is_deleted(self._main_panel):
+            self._main_panel.ensure_loaded()
+        if self._action is not None and not is_deleted(self._action):
+            self._action.setChecked(visible)
 
     def _on_layout_designer_opened(self, designer) -> None:
         if not self._disposed:
@@ -222,8 +238,13 @@ class ThemeOrganizerPlugin:
                 pass
         if designer is not None and not is_deleted(designer) and dock is not None and not is_deleted(dock):
             try:
+                dock.hide()
+                dock.setWidget(None)
                 designer.removeDockWidget(dock)
             except RuntimeError:
                 pass
+        if panel is not None and not is_deleted(panel):
+            panel.setParent(None)
+            panel.deleteLater()
         if dock is not None and not is_deleted(dock):
             dock.deleteLater()

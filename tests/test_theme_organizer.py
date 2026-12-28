@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import atexit
 import os
 import sys
 import unittest
@@ -13,18 +14,24 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from qgis.PyQt.QtCore import Qt, QObject, pyqtSignal  # noqa: E402
+from qgis.PyQt.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QPoint, QPointF, QSize, Qt, QObject, pyqtSignal  # noqa: E402
+from qgis.PyQt.QtGui import QMouseEvent, QWheelEvent  # noqa: E402
 from qgis.PyQt.QtWidgets import QApplication, QComboBox, QMainWindow, QMenu  # noqa: E402
 from qgis.core import (  # noqa: E402
     QgsApplication,
+    QgsCategorizedSymbolRenderer,
     QgsLayoutItemMap,
+    QgsLineSymbol,
+    QgsMarkerSymbol,
     QgsPrintLayout,
     QgsProject,
+    QgsRendererCategory,
+    QgsSingleSymbolRenderer,
     QgsVectorLayer,
 )
 from qgis.gui import QgsDockWidget  # noqa: E402
 
-from theme_organizer import layout_links, plugin, theme_model  # noqa: E402
+from theme_organizer import layout_links, plugin, style_icons, theme_model, theme_widget  # noqa: E402
 from theme_organizer.qt_compat import qt_enum  # noqa: E402
 from theme_organizer.theme_widget import ThemeOrganizerWidget  # noqa: E402
 
@@ -36,6 +43,7 @@ def _ensure_qgis():
     if QgsApplication.instance() is None:
         _QGS_APP = QgsApplication([], False)
         _QGS_APP.initQgis()
+        atexit.register(_QGS_APP.exitQgis)
     return QgsApplication.instance()
 
 
@@ -74,6 +82,7 @@ class _FakeIface(QObject):
         self._designers = []
         self.menu_actions = []
         self.toolbar_actions = []
+        self.shown_properties = []
 
     def mainWindow(self):
         return self._win
@@ -104,6 +113,11 @@ class _FakeIface(QObject):
     def openLayoutDesigners(self):
         return list(self._designers)
 
+    def showLayerProperties(self, layer, page=""):
+        mgr = layer.styleManager() if layer is not None and hasattr(layer, "styleManager") else None
+        cur = mgr.currentStyle() if mgr is not None else ""
+        self.shown_properties.append((layer, page, cur))
+
 
 class ThemeOrganizerTests(unittest.TestCase):
     @classmethod
@@ -123,6 +137,21 @@ class ThemeOrganizerTests(unittest.TestCase):
             mgr.renameStyle("default", "Ridge Default")
             mgr.addStyleFromLayer("Ridge Overlay")
             mgr.setCurrentStyle("Ridge Default")
+
+        # Give Contours distinct symbology between Ridge Default and Ridge Overlay
+        cmgr = self.contours.styleManager()
+        cmgr.setCurrentStyle("Ridge Default")
+        self.contours.setRenderer(
+            QgsSingleSymbolRenderer(QgsLineSymbol.createSimple({"color": "139,69,19", "width": "0.6"}))
+        )
+        cmgr.setCurrentStyle("Ridge Overlay")
+        self.contours.setRenderer(
+            QgsSingleSymbolRenderer(
+                QgsLineSymbol.createSimple({"color": "120,120,120", "width": "0.3", "line_style": "dash"})
+            )
+        )
+        self.contours.setOpacity(0.45)
+        cmgr.setCurrentStyle("Ridge Default")
 
         self.qp.addMapLayer(self.contours, False)
         self.qp.addMapLayer(self.plants, False)
@@ -174,10 +203,47 @@ class ThemeOrganizerTests(unittest.TestCase):
         assert empty_entries[self.contours.id()].style_name == "Ridge Overlay"
         assert empty_entries[self.plants.id()].visible is False
 
+        # Add Named Style offline (never mutates currentStyle on canvas) & Layer Properties shortcut
+        added = theme_model.add_named_style_to_layers(
+            [self.contours.id(), self.plants.id()],
+            "Muted Overlay",
+            source_by_lid={self.contours.id(): "Ridge Overlay"},
+            project=self.qp,
+        )
+        assert set(added) == {self.contours.id(), self.plants.id()}
+        assert self.contours.styleManager().currentStyle() == "Ridge Default"
+        assert "Muted Overlay" in self.contours.styleManager().styles()
+        assert "Muted Overlay" in self.plants.styleManager().styles()
+
         assert theme_model.rename_theme("Overlay Mix", "Overlay Named", self.qp)
         assert theme_model.apply_theme_to_canvas("Overlay Named", project=self.qp)
         assert root.findLayer(self.plants.id()).itemVisibilityChecked() is True
         assert self.contours.styleManager().currentStyle() == "Ridge Overlay"
+
+        # Group started unchecked in saved theme -> enabling layers in it must check the group on Apply
+        g_phase = root.findGroup("Phase: Proposed")
+        g_phase.setItemVisibilityChecked(False)
+        assert theme_model.create_theme_from_canvas("Hidden Group", self.qp)
+        assert theme_model.set_layers_in_theme(
+            "Hidden Group",
+            {self.contours.id(): (True, None), self.plants.id(): (True, None)},
+            self.qp,
+        )
+        assert theme_model.apply_theme_to_canvas("Hidden Group", project=self.qp)
+        assert g_phase.itemVisibilityChecked() is True
+        assert root.findLayer(self.contours.id()).isVisible() is True
+        assert root.findLayer(self.plants.id()).isVisible() is True
+
+        # Unchecking all layers in the group unchecks the group on Apply
+        assert theme_model.set_layers_in_theme(
+            "Hidden Group",
+            {self.contours.id(): (False, None), self.plants.id(): (False, None)},
+            self.qp,
+        )
+        assert theme_model.apply_theme_to_canvas("Hidden Group", project=self.qp)
+        assert g_phase.itemVisibilityChecked() is False
+
+        assert theme_model.delete_theme("Hidden Group", self.qp)
         assert theme_model.delete_theme("Empty", self.qp)
 
     def test_layout_links_and_widget_modes(self):
@@ -241,16 +307,65 @@ class ThemeOrganizerTests(unittest.TestCase):
         assert not plants_item.icon(0).isNull()
         combo = main_w.layer_tree.itemWidget(contours_item, 1)
         assert isinstance(combo, QComboBox)
+        for k in range(combo.count()):
+            if combo.itemText(k):
+                assert not combo.itemIcon(k).isNull()
+        add_idx = combo.findData(theme_widget._ADD_STYLE_SENTINEL)
+        assert add_idx > 0
+        assert combo.itemText(add_idx) == "Add Style…"
+
+        def _icon_bytes(ic):
+            ba = QByteArray()
+            buf = QBuffer(ba)
+            buf.open(qt_enum(QIODevice, "OpenModeFlag", "WriteOnly"))
+            ic.pixmap(QSize(16, 16)).save(buf, "PNG")
+            return bytes(ba)
+
+        default_px = _icon_bytes(contours_item.icon(0))
         combo.setCurrentText("Ridge Overlay")
         QApplication.processEvents()
+        overlay_px = _icon_bytes(contours_item.icon(0))
+        assert default_px != overlay_px
+
+        # Multi-rule categorized symbology also renders a valid style icon
+        cat_lyr = QgsVectorLayer("Point?crs=EPSG:4326", "Species", "memory")
+        cat_lyr.setRenderer(
+            QgsCategorizedSymbolRenderer(
+                "type",
+                [
+                    QgsRendererCategory("Tree", QgsMarkerSymbol.createSimple({"color": "green"}), "Tree"),
+                    QgsRendererCategory("Shrub", QgsMarkerSymbol.createSimple({"color": "orange"}), "Shrub"),
+                ],
+            )
+        )
+        assert not style_icons.style_icon_for_layer(cat_lyr).isNull()
 
         entries = {e.layer_id: e for e in theme_model.theme_layer_entries("Existing", self.qp)}
         assert entries[self.contours.id()].style_name == "Ridge Overlay"
 
-        # Multi-select Contours + Plants: hide selected, isolate, invert, bulk set style
+        # Multi-select Contours + Plants: hovering/clicking/focusing row combo must preserve multi-selection
+        main_w.layer_tree.setCurrentItem(contours_item)
         contours_item.setSelected(True)
         plants_item.setSelected(True)
         QApplication.processEvents()
+        assert main_w.bulk_sel_label.text() == "2 selected"
+        combo.setFocus()
+        c_pt = combo.rect().center().toPointF()
+        c_gp = combo.mapToGlobal(combo.rect().center()).toPointF()
+        QApplication.sendEvent(combo, QEvent(qt_enum(QEvent, "Type", "Enter")))
+        QApplication.sendEvent(
+            combo,
+            QMouseEvent(
+                qt_enum(QEvent, "Type", "MouseMove"),
+                c_pt,
+                c_gp,
+                qt_enum(Qt, "MouseButton", "NoButton"),
+                qt_enum(Qt, "MouseButton", "NoButton"),
+                qt_enum(Qt, "KeyboardModifier", "NoModifier"),
+            ),
+        )
+        QApplication.processEvents()
+        assert set(main_w.selected_layer_ids()) == {self.contours.id(), self.plants.id()}
         assert main_w.bulk_sel_label.text() == "2 selected"
         main_w.hide_selected()
         entries = {e.layer_id: e for e in theme_model.theme_layer_entries("Existing", self.qp)}
@@ -270,7 +385,7 @@ class ThemeOrganizerTests(unittest.TestCase):
         assert entries[self.contours.id()].style_name == "Ridge Default"
         assert entries[self.plants.id()].style_name == "Ridge Default"
 
-        # Re-fetch Contours row after bulk rebuilds, clear selection, and test single-row toggle + style re-enable
+        # Re-fetch Contours row after bulk rebuilds
         main_w.layer_tree.clearSelection()
         QApplication.processEvents()
         contours_item = None
@@ -282,11 +397,168 @@ class ThemeOrganizerTests(unittest.TestCase):
                     contours_item = ch
         assert contours_item is not None
         combo = main_w.layer_tree.itemWidget(contours_item, 1)
+
+        # Selecting "Add Style…" from the dropdown opens the dialog (cancel restores prior style,
+        # accept creates & assigns the new style offline without touching the canvas)
+        add_idx = combo.findData(theme_widget._ADD_STYLE_SENTINEL)
+        assert add_idx >= 0
+        orig_get_text = theme_widget.QInputDialog.getText
+        try:
+            theme_widget.QInputDialog.getText = staticmethod(lambda *_a, **_kw: ("", False))
+            combo.setCurrentIndex(add_idx)
+            assert combo.currentText() == "Ridge Default"
+            QApplication.processEvents()
+            assert combo.currentText() == "Ridge Default"
+
+            theme_widget.QInputDialog.getText = staticmethod(lambda *_a, **_kw: ("Dropdown Style", True))
+            combo.setCurrentIndex(add_idx)
+            QApplication.processEvents()
+        finally:
+            theme_widget.QInputDialog.getText = orig_get_text
+        assert self.contours.styleManager().currentStyle() == "Ridge Default"
+        entries = {e.layer_id: e for e in theme_model.theme_layer_entries("Existing", self.qp)}
+        assert entries[self.contours.id()].style_name == "Dropdown Style"
+
+        # Re-fetch Contours row after Dropdown Style rebuild, then test _add_named_style_to_selection
+        contours_item = None
+        for i in range(main_w.layer_tree.topLevelItemCount()):
+            grp = main_w.layer_tree.topLevelItem(i)
+            for j in range(grp.childCount()):
+                ch = grp.child(j)
+                if ch.text(0) == "Contours":
+                    contours_item = ch
+        assert contours_item is not None
+
+        # Offline Add Named Style via widget assigns to active theme without touching canvas
+        contours_item.setSelected(True)
+        main_w._add_named_style_to_selection([self.contours.id()], "Permit Plan")
+        assert self.contours.styleManager().currentStyle() == "Ridge Default"
+        entries = {e.layer_id: e for e in theme_model.theme_layer_entries("Existing", self.qp)}
+        assert entries[self.contours.id()].style_name == "Permit Plan"
+
+        # Layer Properties pre-selects the theme's active named style ('Permit Plan') and restores 'Ridge Default'
+        prop_win = QMainWindow()
+        prop_iface = _FakeIface(prop_win)
+        prop_w = ThemeOrganizerWidget(mode="main", iface=prop_iface, project=self.qp)
+        prop_w.select_theme("Existing")
+        assert self.contours.styleManager().currentStyle() == "Ridge Default"
+        prop_w._open_layer_properties(self.contours.id())
+        assert prop_iface.shown_properties == [(self.contours, "mOptsPage_Style", "Permit Plan")]
+        assert self.contours.styleManager().currentStyle() == "Ridge Default"
+
+        # Double-clicking layer name/symbol (column 0) also opens Layer Properties; group/col-1 do not
+        prop_iface.shown_properties.clear()
+        prop_grp = prop_w.layer_tree.topLevelItem(0)
+        prop_contours = next(
+            prop_grp.child(j) for j in range(prop_grp.childCount()) if prop_grp.child(j).text(0) == "Contours"
+        )
+        prop_w.layer_tree.itemDoubleClicked.emit(prop_grp, 0)
+        prop_w.layer_tree.itemDoubleClicked.emit(prop_contours, 1)
+        QApplication.processEvents()
+        assert prop_iface.shown_properties == []
+        prop_w.layer_tree.itemDoubleClicked.emit(prop_contours, 0)
+        QApplication.processEvents()
+        assert prop_iface.shown_properties == [(self.contours, "mOptsPage_Style", "Permit Plan")]
+        assert self.contours.styleManager().currentStyle() == "Ridge Default"
+
+        prop_w.cleanup()
+        prop_win.deleteLater()
+
+        # Re-fetch Contours row after _add_named_style_to_selection rebuild, verify combo right-click & scroll
+        main_w.layer_tree.clearSelection()
+        QApplication.processEvents()
+        contours_item = None
+        for i in range(main_w.layer_tree.topLevelItemCount()):
+            grp = main_w.layer_tree.topLevelItem(i)
+            for j in range(grp.childCount()):
+                ch = grp.child(j)
+                if ch.text(0) == "Contours":
+                    contours_item = ch
+        assert contours_item is not None
+        combo = main_w.layer_tree.itemWidget(contours_item, 1)
+        assert combo.contextMenuPolicy() == qt_enum(Qt, "ContextMenuPolicy", "CustomContextMenu")
+
+        # Verify right-click on combo selects its layer row and routes to context menu
+        opened_ctx = []
+        orig_ctx = main_w._open_tree_context_menu
+        main_w._open_tree_context_menu = lambda gpos, clicked_layer_id="": opened_ctx.append(clicked_layer_id)
+        main_w._show_combo_context_menu(combo, contours_item, self.contours.id(), combo.rect().center())
+        assert opened_ctx == [self.contours.id()]
+        assert contours_item.isSelected() is True
+        main_w._open_tree_context_menu = orig_ctx
+
+        # Verify scroll position is preserved across rebuilds
+        main_w.layer_tree.setFixedHeight(45)
+        main_w.show()
+        QApplication.processEvents()
+        vbar = main_w.layer_tree.verticalScrollBar()
+        assert vbar.maximum() > 0
+        vbar.setValue(vbar.maximum())
+        before_scroll = vbar.value()
+        main_w._add_named_style_to_selection([self.contours.id()], "Scrolled Style")
+        QApplication.processEvents()
+        assert main_w.layer_tree.verticalScrollBar().value() == before_scroll
+
+        # Re-fetch Contours item after Scrolled Style rebuild and test single-row toggle
+        main_w.layer_tree.clearSelection()
+        contours_item = None
+        for i in range(main_w.layer_tree.topLevelItemCount()):
+            grp = main_w.layer_tree.topLevelItem(i)
+            for j in range(grp.childCount()):
+                ch = grp.child(j)
+                if ch.text(0) == "Contours":
+                    contours_item = ch
+        assert contours_item is not None
+        combo = main_w.layer_tree.itemWidget(contours_item, 1)
+
+        # Mouse wheel over a closed Named Style dropdown must not change the style
+        before_wheel_style = combo.currentText()
+        wev = QWheelEvent(
+            QPointF(5, 5),
+            QPointF(5, 5),
+            QPoint(0, 0),
+            QPoint(0, -120),
+            qt_enum(Qt, "MouseButton", "NoButton"),
+            qt_enum(Qt, "KeyboardModifier", "NoModifier"),
+            qt_enum(Qt, "ScrollPhase", "NoScrollPhase"),
+            False,
+        )
+        combo.wheelEvent(wev)
+        assert not wev.isAccepted()
+        assert combo.currentText() == before_wheel_style
+
         contours_item.setCheckState(0, unchecked)
         QApplication.processEvents()
         entries = {e.layer_id: e for e in theme_model.theme_layer_entries("Existing", self.qp)}
         assert entries[self.contours.id()].visible is False
         assert self.qp.layerTreeRoot().findLayer(self.contours.id()).itemVisibilityChecked() is True
+
+        # Non-checkbox setData (e.g. external icon swap calling DecorationRole mid-loop)
+        # must NOT rebuild/clear the tree or overwrite PartiallyChecked group child visibility.
+        model = main_w.layer_tree.model()
+        rebuilds = []
+        orig_rebuild = main_w._rebuild_layer_tree
+
+        def spy_rebuild():
+            rebuilds.append(1)
+            orig_rebuild()
+
+        main_w._rebuild_layer_tree = spy_rebuild
+        try:
+            grp_idx = model.index(0, 0)
+            model.setData(
+                grp_idx,
+                QgsApplication.getThemeIcon("mActionRefresh.svg"),
+                qt_enum(Qt, "ItemDataRole", "DecorationRole"),
+            )
+            QApplication.processEvents()
+            assert rebuilds == []
+            assert model.hasChildren(grp_idx)
+            entries_after_icon = {e.layer_id: e for e in theme_model.theme_layer_entries("Existing", self.qp)}
+            assert entries_after_icon[self.contours.id()].visible is False
+            assert entries_after_icon[self.plants.id()].visible is True
+        finally:
+            main_w._rebuild_layer_tree = orig_rebuild
 
         # Selecting style on an unchecked row re-enables it cleanly
         combo.setCurrentText("Ridge Overlay")
@@ -297,11 +569,27 @@ class ThemeOrganizerTests(unittest.TestCase):
         assert entries[self.contours.id()].style_name == "Ridge Overlay"
 
         # Group tri-state toggle turns all child layers in that group off/on in the theme
+        # and defers rebuild out of QTreeWidgetItem::setData() so Qt C++ never touches freed items.
         main_w.set_all_filtered_visible(True)
         phase_grp = main_w.layer_tree.topLevelItem(0)
         assert phase_grp.text(0) == "Phase: Proposed"
-        phase_grp.setCheckState(0, unchecked)
-        QApplication.processEvents()
+        check_role = qt_enum(Qt, "ItemDataRole", "CheckStateRole")
+        rebuilds_sync = []
+        orig_rebuild2 = main_w._rebuild_layer_tree
+
+        def spy_rebuild2():
+            rebuilds_sync.append(1)
+            orig_rebuild2()
+
+        main_w._rebuild_layer_tree = spy_rebuild2
+        try:
+            grp_idx = model.index(0, 0)
+            model.setData(grp_idx, unchecked, check_role)
+            assert rebuilds_sync == []  # MUST NOT clear/rebuild synchronously inside setData()
+            QApplication.processEvents()
+            assert rebuilds_sync == [1]
+        finally:
+            main_w._rebuild_layer_tree = orig_rebuild2
         entries = {e.layer_id: e for e in theme_model.theme_layer_entries("Existing", self.qp)}
         assert entries[self.contours.id()].visible is False
         assert entries[self.plants.id()].visible is False
@@ -361,14 +649,27 @@ class ThemeOrganizerTests(unittest.TestCase):
         assert len(designer._panels_menu.actions()) == 1
 
         # Trigger scheduled reload then unload before timer fires -> must not crash
+        pl._main_panel.ensure_loaded()
         pl._main_panel._schedule_reload()
         iface.layoutDesignerWillBeClosed.emit(designer)
         pl.unload()
         QApplication.processEvents()
         assert pl._layout_docks == {}
         assert iface.toolbar_actions == []
+
+        # Simulate in-place upgrade reload (`unload` -> immediate `initGui` -> show -> `unload`)
+        pl2 = plugin.ThemeOrganizerPlugin(iface)
+        pl2.initGui()
+        pl2._toggle_main_dock(True)
+        QApplication.processEvents()
+        assert pl2._main_panel.layer_tree.topLevelItemCount() > 0
+        pl2.unload()
+        QApplication.processEvents()
         des_win.close()
         main_win.close()
+        des_win.deleteLater()
+        main_win.deleteLater()
+        QApplication.processEvents()
 
 
 if __name__ == "__main__":
