@@ -89,8 +89,12 @@ def assign_theme_to_map(
     return assign_theme_to_map_item(item, theme_name)
 
 
-def refresh_layouts_for_theme(theme_name: str, project: QgsProject | None = None) -> int:
-    """Refresh all Print Layout map frames bound to `theme_name` and return how many refreshed."""
+def _update_bound_maps(
+    theme_name: str,
+    *,
+    new_name: str | None = None,
+    project: QgsProject | None = None,
+) -> int:
     if not theme_name:
         return 0
     qp = project or QgsProject.instance()
@@ -100,6 +104,8 @@ def refresh_layouts_for_theme(theme_name: str, project: QgsProject | None = None
         for item in layout.items():
             if isinstance(item, QgsLayoutItemMap) and item.followVisibilityPreset():
                 if item.followVisibilityPresetName() == theme_name:
+                    if new_name is not None:
+                        item.setFollowVisibilityPresetName(new_name)
                     item.refresh()
                     count += 1
                     touched = True
@@ -108,21 +114,13 @@ def refresh_layouts_for_theme(theme_name: str, project: QgsProject | None = None
     return count
 
 
+def refresh_layouts_for_theme(theme_name: str, project: QgsProject | None = None) -> int:
+    """Refresh all Print Layout map frames bound to `theme_name` and return how many refreshed."""
+    return _update_bound_maps(theme_name, project=project)
+
+
 def rename_theme_in_layouts(old_name: str, new_name: str, project: QgsProject | None = None) -> int:
     """Update Print Layout map frames pointing to `old_name` after a theme rename."""
     if not old_name or not new_name or old_name == new_name:
         return 0
-    qp = project or QgsProject.instance()
-    updated = 0
-    for layout in qp.layoutManager().printLayouts():
-        touched = False
-        for item in layout.items():
-            if isinstance(item, QgsLayoutItemMap) and item.followVisibilityPreset():
-                if item.followVisibilityPresetName() == old_name:
-                    item.setFollowVisibilityPresetName(new_name)
-                    item.refresh()
-                    updated += 1
-                    touched = True
-        if touched:
-            layout.refresh()
-    return updated
+    return _update_bound_maps(old_name, new_name=new_name, project=project)

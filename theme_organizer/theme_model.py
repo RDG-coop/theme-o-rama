@@ -127,50 +127,18 @@ def set_layer_in_theme(
     project: QgsProject | None = None,
 ) -> bool:
     """Update one layer's visibility and/or named style inside `theme_name` without loading it on canvas."""
-    qp = project or QgsProject.instance()
-    themes = qp.mapThemeCollection()
-    if not theme_name or not themes.hasMapTheme(theme_name):
-        return False
-    lyr = qp.mapLayer(layer_id)
-    if lyr is None:
-        return False
-
-    old = themes.mapThemeState(theme_name)
-    records = list(old.layerRecords())
-    idx = next((i for i, lr in enumerate(records) if lr.layer() and lr.layer().id() == layer_id), None)
-
-    if visible is False:
-        if idx is None:
-            return False
-        del records[idx]
-    else:
-        if idx is None:
-            if visible is not True:
-                return False
-            lr = QgsMapThemeCollection.MapThemeLayerRecord(lyr)
-            records.append(lr)
-        else:
-            lr = records[idx]
-        chosen = style_name
-        if not chosen and hasattr(lyr, "styleManager") and lyr.styleManager() is not None:
-            chosen = lyr.styleManager().currentStyle()
-        if chosen:
-            lr.usingCurrentStyle = True
-            lr.currentStyle = chosen
-
-    updated = QgsMapThemeCollection.MapThemeRecord()
-    updated.setLayerRecords(records)
-    _sync_record_group_state(old, updated, qp)
-    themes.update(theme_name, updated)
-    return True
+    return bool(set_layers_in_theme(theme_name, {layer_id: (visible, style_name)}, project))
 
 
 def set_layers_in_theme(
     theme_name: str,
-    updates: dict[str, tuple[bool, str | None]],
+    updates: dict[str, tuple[bool | None, str | None]],
     project: QgsProject | None = None,
 ) -> int:
-    """Batch update `{layer_id: (visible, style_name)}` in `theme_name` with a single collection update."""
+    """Batch update `{layer_id: (visible, style_name)}` in `theme_name` with a single collection update.
+
+    When `visible` is `None`, only already-visible layers have their style updated.
+    """
     qp = project or QgsProject.instance()
     themes = qp.mapThemeCollection()
     if not theme_name or not themes.hasMapTheme(theme_name) or not updates:
@@ -192,28 +160,31 @@ def set_layers_in_theme(
         lyr = qp.mapLayer(lid)
         if lyr is None:
             continue
-        if not vis:
+        if vis is False:
             if lid in by_lid:
                 del by_lid[lid]
                 ordered_lids = [x for x in ordered_lids if x != lid]
                 changed += 1
-        else:
-            row_changed = False
-            lr = by_lid.get(lid)
-            if lr is None:
-                lr = QgsMapThemeCollection.MapThemeLayerRecord(lyr)
-                by_lid[lid] = lr
-                ordered_lids.append(lid)
-                row_changed = True
-            chosen = style_name
-            if not chosen and hasattr(lyr, "styleManager") and lyr.styleManager() is not None:
-                chosen = lyr.styleManager().currentStyle()
-            if chosen and (not lr.usingCurrentStyle or lr.currentStyle != chosen):
-                lr.usingCurrentStyle = True
-                lr.currentStyle = chosen
-                row_changed = True
-            if row_changed:
-                changed += 1
+            continue
+
+        lr = by_lid.get(lid)
+        row_changed = False
+        if lr is None:
+            if vis is not True:
+                continue
+            lr = QgsMapThemeCollection.MapThemeLayerRecord(lyr)
+            by_lid[lid] = lr
+            ordered_lids.append(lid)
+            row_changed = True
+        chosen = style_name
+        if not chosen and hasattr(lyr, "styleManager") and lyr.styleManager() is not None:
+            chosen = lyr.styleManager().currentStyle()
+        if chosen and (not lr.usingCurrentStyle or lr.currentStyle != chosen):
+            lr.usingCurrentStyle = True
+            lr.currentStyle = chosen
+            row_changed = True
+        if row_changed:
+            changed += 1
 
     rec = QgsMapThemeCollection.MapThemeRecord()
     rec.setLayerRecords([by_lid[lid] for lid in ordered_lids if lid in by_lid])

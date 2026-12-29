@@ -202,6 +202,12 @@ class ThemeOrganizerWidget(QWidget):
     # UI setup
     # ------------------------------------------------------------------
 
+    def _configure_shrinkable_combo(self, combo: QComboBox, *, min_width: int = 0, min_chars: int = 6) -> None:
+        if min_width > 0:
+            combo.setMinimumWidth(min_width)
+        combo.setSizeAdjustPolicy(qt_enum(QComboBox, "SizeAdjustPolicy", "AdjustToMinimumContentsLengthWithIcon"))
+        combo.setMinimumContentsLength(min_chars)
+
     def _build_ui(self) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(6, 6, 6, 6)
@@ -210,54 +216,56 @@ class ThemeOrganizerWidget(QWidget):
         self.map_combo: QgsLayoutItemComboBox | None = None
         self.frame_theme_combo: QComboBox | None = None
         self.new_for_frame_btn: QToolButton | None = None
-
         if self.mode == "layout":
-            frame_box = QgsCollapsibleGroupBox("Active Layout Map Frame", self)
-            frame_layout = QVBoxLayout(frame_box)
-            frame_layout.setContentsMargins(6, 6, 6, 6)
-            frame_layout.setSpacing(4)
+            self._build_layout_frame_box(root)
 
-            row1 = QHBoxLayout()
-            row1.setSpacing(4)
-            row1.addWidget(QLabel("Map:"))
-            self.map_combo = QgsLayoutItemComboBox(frame_box)
-            self.map_combo.setCurrentLayout(self._layout)
-            self.map_combo.setItemType(qt_enum(QgsLayoutItemRegistry, "ItemType", "LayoutMap"))
-            self.map_combo.setAllowEmptyItem(False)
-            row1.addWidget(self.map_combo, 1)
-            frame_layout.addLayout(row1)
+        self._build_theme_bar(root)
+        self._build_filter_row(root)
+        self._build_layer_tree(root)
+        self._build_visibility_bar(root)
+        self._build_bulk_group(root)
+        self._build_layouts_group(root)
 
-            row2 = QHBoxLayout()
-            row2.setSpacing(4)
-            row2.addWidget(QLabel("Uses theme:"))
-            self.frame_theme_combo = _NoWheelComboBox(frame_box)
-            self.frame_theme_combo.setSizeAdjustPolicy(
-                qt_enum(QComboBox, "SizeAdjustPolicy", "AdjustToMinimumContentsLengthWithIcon")
-            )
-            self.frame_theme_combo.setMinimumContentsLength(6)
-            self.frame_theme_combo.setToolTip("Assign a Map Theme to this layout map frame")
-            row2.addWidget(self.frame_theme_combo, 1)
-            self.new_for_frame_btn = self._make_icon_btn(
-                "symbologyAdd.svg",
-                "New",
-                "Create a new theme from the main canvas and assign it to this map frame",
-                self._create_theme_for_active_map,
-                text_beside_icon=True,
-            )
-            row2.addWidget(self.new_for_frame_btn)
-            frame_layout.addLayout(row2)
-            root.addWidget(frame_box)
+    def _build_layout_frame_box(self, root: QVBoxLayout) -> None:
+        frame_box = QgsCollapsibleGroupBox("Active Layout Map Frame", self)
+        frame_layout = QVBoxLayout(frame_box)
+        frame_layout.setContentsMargins(6, 6, 6, 6)
+        frame_layout.setSpacing(4)
 
-        # Theme selector + compact panel toolbar (QAction-based so >> overflow menu is interactive)
+        row1 = QHBoxLayout()
+        row1.setSpacing(4)
+        row1.addWidget(QLabel("Map:"))
+        self.map_combo = QgsLayoutItemComboBox(frame_box)
+        self.map_combo.setCurrentLayout(self._layout)
+        self.map_combo.setItemType(qt_enum(QgsLayoutItemRegistry, "ItemType", "LayoutMap"))
+        self.map_combo.setAllowEmptyItem(False)
+        row1.addWidget(self.map_combo, 1)
+        frame_layout.addLayout(row1)
+
+        row2 = QHBoxLayout()
+        row2.setSpacing(4)
+        row2.addWidget(QLabel("Uses theme:"))
+        self.frame_theme_combo = _NoWheelComboBox(frame_box)
+        self._configure_shrinkable_combo(self.frame_theme_combo, min_chars=6)
+        self.frame_theme_combo.setToolTip("Assign a Map Theme to this layout map frame")
+        row2.addWidget(self.frame_theme_combo, 1)
+        self.new_for_frame_btn = self._make_icon_btn(
+            "symbologyAdd.svg",
+            "New",
+            "Create a new theme from the main canvas and assign it to this map frame",
+            self._create_theme_for_active_map,
+            text_beside_icon=True,
+        )
+        row2.addWidget(self.new_for_frame_btn)
+        frame_layout.addLayout(row2)
+        root.addWidget(frame_box)
+
+    def _build_theme_bar(self, root: QVBoxLayout) -> None:
         theme_row = QHBoxLayout()
         theme_row.setSpacing(3)
         theme_row.addWidget(QLabel("Theme:"))
         self.theme_combo = _NoWheelComboBox(self)
-        self.theme_combo.setMinimumWidth(75)
-        self.theme_combo.setSizeAdjustPolicy(
-            qt_enum(QComboBox, "SizeAdjustPolicy", "AdjustToMinimumContentsLengthWithIcon")
-        )
-        self.theme_combo.setMinimumContentsLength(6)
+        self._configure_shrinkable_combo(self.theme_combo, min_width=75, min_chars=6)
         self.theme_combo.currentIndexChanged.connect(self._on_theme_combo_changed)
         theme_row.addWidget(self.theme_combo, 1)
 
@@ -267,11 +275,7 @@ class ThemeOrganizerWidget(QWidget):
         act_canvas.triggered.connect(lambda: self._create_theme(blank=False))
         act_blank = QAction(_theme_icon("mActionHideAllLayers.svg"), "Blank Theme…", new_menu)
         act_blank.triggered.connect(lambda: self._create_theme(blank=True))
-        self.dup_act = QAction(
-            _theme_icon("mActionDuplicateLayout.svg"),
-            "Duplicate Current Theme…",
-            new_menu,
-        )
+        self.dup_act = QAction(_theme_icon("mActionDuplicateLayout.svg"), "Duplicate Current Theme…", new_menu)
         self.dup_act.triggered.connect(self._duplicate_theme)
         new_menu.addAction(act_canvas)
         new_menu.addAction(act_blank)
@@ -302,7 +306,7 @@ class ThemeOrganizerWidget(QWidget):
         theme_row.addWidget(self.apply_btn)
         root.addLayout(theme_row)
 
-        # Pure Filter Row (search + theme visibility state filter; no mutating actions here)
+    def _build_filter_row(self, root: QVBoxLayout) -> None:
         filter_row = QHBoxLayout()
         filter_row.setSpacing(4)
         self.filter_edit = QgsFilterLineEdit(self)
@@ -321,7 +325,7 @@ class ThemeOrganizerWidget(QWidget):
         filter_row.addWidget(self.filter_vis_combo)
         root.addLayout(filter_row)
 
-        # Layers & Named Styles Tree (ExtendedSelection for bulk edits)
+    def _build_layer_tree(self, root: QVBoxLayout) -> None:
         self.layer_tree = QTreeWidget(self)
         self.layer_tree.setColumnCount(2)
         self.layer_tree.setHeaderLabels(["Layer", "Named Style"])
@@ -332,10 +336,8 @@ class ThemeOrganizerWidget(QWidget):
         self.layer_tree.setRootIsDecorated(True)
         self.layer_tree.setContextMenuPolicy(qt_enum(Qt, "ContextMenuPolicy", "CustomContextMenu"))
         header = self.layer_tree.header()
-        stretch_mode = qt_enum(QHeaderView, "ResizeMode", "Stretch")
-        contents_mode = qt_enum(QHeaderView, "ResizeMode", "ResizeToContents")
-        header.setSectionResizeMode(0, stretch_mode)
-        header.setSectionResizeMode(1, contents_mode)
+        header.setSectionResizeMode(0, qt_enum(QHeaderView, "ResizeMode", "Stretch"))
+        header.setSectionResizeMode(1, qt_enum(QHeaderView, "ResizeMode", "ResizeToContents"))
         self.layer_tree.itemChanged.connect(self._on_tree_item_changed)
         self.layer_tree.itemDoubleClicked.connect(self._on_tree_item_double_clicked)
         self.layer_tree.itemSelectionChanged.connect(self._update_bulk_controls)
@@ -344,7 +346,7 @@ class ThemeOrganizerWidget(QWidget):
         self.layer_tree.itemCollapsed.connect(lambda it: self._record_group_expanded(it, False))
         root.addWidget(self.layer_tree, 1)
 
-        # Layer Visibility Actions Bar (strictly below the layers table)
+    def _build_visibility_bar(self, root: QVBoxLayout) -> None:
         self.vis_bar = self._make_toolbar()
         self.bulk_sel_label = QLabel("0 selected", self)
         self.bulk_show_act = self._add_toolbar_action(
@@ -392,7 +394,7 @@ class ThemeOrganizerWidget(QWidget):
         vis_row.addWidget(self.vis_bar)
         root.addLayout(vis_row)
 
-        # Inline Collapsible Bulk Style & Multi-Theme Section
+    def _build_bulk_group(self, root: QVBoxLayout) -> None:
         self.bulk_group = QgsCollapsibleGroupBox("Bulk Edit", self)
         self.bulk_group.setCollapsed(True)
         bulk_v = QVBoxLayout(self.bulk_group)
@@ -403,10 +405,7 @@ class ThemeOrganizerWidget(QWidget):
         bulk_style_row.setSpacing(4)
         bulk_style_row.addWidget(QLabel("Style:"))
         self.bulk_style_combo = _NoWheelComboBox(self.bulk_group)
-        self.bulk_style_combo.setSizeAdjustPolicy(
-            qt_enum(QComboBox, "SizeAdjustPolicy", "AdjustToMinimumContentsLengthWithIcon")
-        )
-        self.bulk_style_combo.setMinimumContentsLength(8)
+        self._configure_shrinkable_combo(self.bulk_style_combo, min_chars=8)
         self.bulk_style_combo.setToolTip("Named style to apply to selected (or visible filtered) layers")
         bulk_style_row.addWidget(self.bulk_style_combo, 1)
 
@@ -442,7 +441,7 @@ class ThemeOrganizerWidget(QWidget):
         bulk_v.addLayout(bulk_actions_row)
         root.addWidget(self.bulk_group)
 
-        # Used in Layouts cross-reference
+    def _build_layouts_group(self, root: QVBoxLayout) -> None:
         self.layouts_group = QgsCollapsibleGroupBox("Used in Layouts (0)", self)
         layouts_vbox = QVBoxLayout(self.layouts_group)
         layouts_vbox.setContentsMargins(6, 6, 6, 6)
@@ -746,6 +745,19 @@ class ThemeOrganizerWidget(QWidget):
                     ordered.append(st)
         return ordered
 
+    def _style_target_layer_ids(self, sel: list[str] | None = None, *, fallback_filtered: bool = False) -> list[str]:
+        """Return selected layer IDs, else checked layer IDs (with optional filtered fallback)."""
+        selected = self.selected_layer_ids() if sel is None else sel
+        if selected:
+            return selected
+        checked_state = qt_enum(Qt, "CheckState", "Checked")
+        checked_ids = [
+            str(it.data(0, _ROLE_ID) or "") for it in self._iter_layer_items() if it.checkState(0) == checked_state
+        ]
+        if checked_ids or not fallback_filtered:
+            return checked_ids
+        return self.filtered_layer_ids()
+
     def _update_bulk_controls(self) -> None:
         if self._disposed:
             return
@@ -759,15 +771,7 @@ class ThemeOrganizerWidget(QWidget):
         self.bulk_invert_act.setEnabled(has_theme and bool(filtered))
 
         # Style dropdown targets selected layers, else visible layers matching filter
-        style_targets = (
-            sel
-            if sel
-            else [
-                str(it.data(0, _ROLE_ID) or "")
-                for it in self._iter_layer_items()
-                if it.checkState(0) == qt_enum(Qt, "CheckState", "Checked")
-            ]
-        )
+        style_targets = self._style_target_layer_ids(sel)
         styles = self._available_styles_for(style_targets or filtered)
         cur = self.bulk_style_combo.currentText()
         self.bulk_style_combo.blockSignals(True)
@@ -816,6 +820,33 @@ class ThemeOrganizerWidget(QWidget):
         else:
             self._sync_group_checkstates()
             self._update_bulk_controls()
+
+    def _make_row_combo(
+        self, lyr, entry: theme_model.ThemeLayerEntry, theme_name: str, row: QTreeWidgetItem
+    ) -> _NoWheelComboBox:
+        combo = _NoWheelComboBox(self.layer_tree)
+        # Keep focus on layer_tree so Qt's item-view never treats combo focus as ClearAndSelect on one row.
+        combo.setFocusPolicy(qt_enum(Qt, "FocusPolicy", "NoFocus"))
+        if entry.available_styles:
+            for st_name in entry.available_styles:
+                combo.addItem(style_icons.style_icon_for_layer(lyr, st_name), st_name)
+            if entry.style_name in entry.available_styles:
+                combo.setCurrentText(entry.style_name)
+            combo.setProperty("_prev_style", combo.currentText())
+            combo.insertSeparator(combo.count())
+            combo.addItem(_theme_icon("symbologyAdd.svg", "mActionAdd.svg"), "Add Style…", _ADD_STYLE_SENTINEL)
+            combo.setEnabled(bool(theme_name))
+        else:
+            combo.addItem("(none)")
+            combo.setEnabled(False)
+        combo.currentIndexChanged.connect(
+            lambda _idx, c=combo, lid=entry.layer_id, it=row: self._on_style_combo_changed(c, lid, it)
+        )
+        combo.setContextMenuPolicy(qt_enum(Qt, "ContextMenuPolicy", "CustomContextMenu"))
+        combo.customContextMenuRequested.connect(
+            lambda cpos, c=combo, it=row, lid=entry.layer_id: self._show_combo_context_menu(c, it, lid, cpos)
+        )
+        return combo
 
     def _rebuild_layer_tree(self) -> None:
         if self._disposed or is_deleted(self.layer_tree):
@@ -914,31 +945,7 @@ class ThemeOrganizerWidget(QWidget):
                 if entry.layer_id in selected_lids:
                     row.setSelected(True)
 
-                combo = _NoWheelComboBox(self.layer_tree)
-                # Keep focus on layer_tree so Qt's item-view never treats combo focus as ClearAndSelect on one row.
-                combo.setFocusPolicy(qt_enum(Qt, "FocusPolicy", "NoFocus"))
-                if entry.available_styles:
-                    for st_name in entry.available_styles:
-                        combo.addItem(style_icons.style_icon_for_layer(lyr, st_name), st_name)
-                    if entry.style_name in entry.available_styles:
-                        combo.setCurrentText(entry.style_name)
-                    combo.setProperty("_prev_style", combo.currentText())
-                    combo.insertSeparator(combo.count())
-                    combo.addItem(
-                        _theme_icon("symbologyAdd.svg", "mActionAdd.svg"), "Add Style…", _ADD_STYLE_SENTINEL
-                    )
-                    combo.setEnabled(bool(theme_name))
-                else:
-                    combo.addItem("(none)")
-                    combo.setEnabled(False)
-                combo.currentIndexChanged.connect(
-                    lambda _idx, c=combo, lid=entry.layer_id, it=row: self._on_style_combo_changed(c, lid, it)
-                )
-                combo.setContextMenuPolicy(qt_enum(Qt, "ContextMenuPolicy", "CustomContextMenu"))
-                combo.customContextMenuRequested.connect(
-                    lambda cpos, c=combo, it=row, lid=entry.layer_id: self._show_combo_context_menu(c, it, lid, cpos)
-                )
-                self.layer_tree.setItemWidget(row, 1, combo)
+                self.layer_tree.setItemWidget(row, 1, self._make_row_combo(lyr, entry, theme_name, row))
 
             if theme_name:
                 for path, g_item in group_nodes.items():
@@ -1216,22 +1223,25 @@ class ThemeOrganizerWidget(QWidget):
     def hide_selected(self) -> None:
         self._set_selected_visible(False)
 
+    def _refresh_after_theme_edit(self) -> None:
+        if self._selected_theme:
+            layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
+        self._rebuild_layer_tree()
+
     def _set_selected_visible(self, visible: bool) -> None:
         sel = self.selected_layer_ids()
         if not self._selected_theme or not sel:
             return
         updates = {lid: (visible, None) for lid in sel}
         theme_model.set_layers_in_theme(self._selected_theme, updates, self._project)
-        layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
-        self._rebuild_layer_tree()
+        self._refresh_after_theme_edit()
 
     def toggle_selected(self) -> None:
         sel = self.selected_layer_ids()
         if not self._selected_theme or not sel:
             return
         theme_model.invert_layers_in_theme(self._selected_theme, sel, self._project)
-        layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
-        self._rebuild_layer_tree()
+        self._refresh_after_theme_edit()
 
     def isolate_selected(self) -> None:
         """Show only the selected layers in the active theme, hiding all other project layers."""
@@ -1241,8 +1251,7 @@ class ThemeOrganizerWidget(QWidget):
         all_entries = theme_model.theme_layer_entries(self._selected_theme, self._project)
         updates = {e.layer_id: (e.layer_id in sel, None) for e in all_entries}
         theme_model.set_layers_in_theme(self._selected_theme, updates, self._project)
-        layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
-        self._rebuild_layer_tree()
+        self._refresh_after_theme_edit()
 
     def set_all_filtered_visible(self, visible: bool) -> None:
         lids = self.filtered_layer_ids()
@@ -1250,8 +1259,7 @@ class ThemeOrganizerWidget(QWidget):
             return
         updates = {lid: (visible, None) for lid in lids}
         theme_model.set_layers_in_theme(self._selected_theme, updates, self._project)
-        layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
-        self._rebuild_layer_tree()
+        self._refresh_after_theme_edit()
 
     def invert_filtered(self) -> None:
         """Invert visibility of all currently filtered layers in the selected theme."""
@@ -1259,31 +1267,19 @@ class ThemeOrganizerWidget(QWidget):
         if not self._selected_theme or not lids:
             return
         theme_model.invert_layers_in_theme(self._selected_theme, lids, self._project)
-        layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
-        self._rebuild_layer_tree()
+        self._refresh_after_theme_edit()
 
     def _apply_style_to_layers(self, layer_ids: list[str], style_name: str) -> None:
         if not self._selected_theme or not layer_ids or not style_name:
             return
         if theme_model.bulk_set_style(self._selected_theme, layer_ids, style_name, project=self._project):
-            layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
-            self._rebuild_layer_tree()
+            self._refresh_after_theme_edit()
 
     def _bulk_apply_style(self) -> None:
         style_name = self.bulk_style_combo.currentText()
         if not style_name or not self._selected_theme:
             return
-        sel = self.selected_layer_ids()
-        targets = (
-            sel
-            if sel
-            else [
-                str(it.data(0, _ROLE_ID) or "")
-                for it in self._iter_layer_items()
-                if it.checkState(0) == qt_enum(Qt, "CheckState", "Checked")
-            ]
-        )
-        self._apply_style_to_layers(targets, style_name)
+        self._apply_style_to_layers(self._style_target_layer_ids(), style_name)
 
     def _add_named_style_to_selection(self, layer_ids: list[str], style_name: str) -> list[str]:
         """Add `style_name` offline to `layer_ids` and assign it in the active theme."""
@@ -1303,26 +1299,14 @@ class ThemeOrganizerWidget(QWidget):
         )
         if self._selected_theme:
             theme_model.bulk_set_style(self._selected_theme, layer_ids, clean, project=self._project)
-            layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
-        self._rebuild_layer_tree()
+        self._refresh_after_theme_edit()
         return added
 
     def _prompt_add_named_style(self, _checked: bool = False, *, targets: list[str] | None = None) -> None:
         if self._disposed:
             return
         if targets is None:
-            sel = self.selected_layer_ids()
-            targets = (
-                sel
-                if sel
-                else [
-                    str(it.data(0, _ROLE_ID) or "")
-                    for it in self._iter_layer_items()
-                    if it.checkState(0) == qt_enum(Qt, "CheckState", "Checked")
-                ]
-            )
-            if not targets:
-                targets = self.filtered_layer_ids()
+            targets = self._style_target_layer_ids(fallback_filtered=True)
         if not targets:
             return
         name, ok = QInputDialog.getText(
