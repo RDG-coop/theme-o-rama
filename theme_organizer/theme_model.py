@@ -84,9 +84,7 @@ def _sync_record_group_state(
     """
     group_changed = False
     if src.hasCheckedStateInfo():
-        visible_lids = {
-            lr.layer().id() for lr in dst.layerRecords() if lr.layer() is not None
-        }
+        visible_lids = {lr.layer().id() for lr in dst.layerRecords() if lr.layer() is not None}
         old_checked = set(src.checkedGroupNodes())
         new_checked: set[str] = set()
 

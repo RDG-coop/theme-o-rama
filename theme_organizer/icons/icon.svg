@@ -1,6 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">
-  <rect x="3" y="4" width="12" height="10" rx="1.5" fill="#4a7c59" fill-opacity="0.25" stroke="#2d5a3c" stroke-width="1.6"/>
-  <rect x="6" y="7" width="12" height="10" rx="1.5" fill="#3b76a8" fill-opacity="0.3" stroke="#23517a" stroke-width="1.6"/>
-  <rect x="9" y="10" width="12" height="10" rx="1.5" fill="#f7f9fb" stroke="#23517a" stroke-width="1.6"/>
-  <path d="M11.5 14h7M11.5 17h4.5" stroke="#2d5a3c" stroke-width="1.5" stroke-linecap="round"/>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="24" height="24" version="1.1" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+ <g stroke-width="1.6">
+  <rect x="3" y="4" width="12" height="10" rx="1.5" fill="#4a7c59" fill-opacity=".25" stroke="#2d5a3c"/>
+  <rect x="6" y="7" width="12" height="10" rx="1.5" fill="#3b76a8" fill-opacity=".3" stroke="#23517a"/>
+  <rect x="9" y="10" width="12" height="10" rx="1.5" fill="#f7f9fb" stroke="#23517a"/>
+ </g>
+ <path d="m11.5 14h7m-7 3h4.5" stroke="#2d5a3c" stroke-linecap="round" stroke-width="1.5"/>
+ <g transform="matrix(1.106 0 0 1.5236 4.5267 -1583.2)" fill="#fce94f" stroke-linecap="square" stroke-linejoin="round" stroke-miterlimit="5.87">
+  <path transform="translate(0 1036.4)" d="m9.2626 15.232 1.5029-5.4828h-2.0656l1.2078-5.9804h4.0763l-1.4342 3.5919h2.7766z" stroke="#fff" stroke-width="2.1333"/>
+  <path transform="translate(0 1036.4)" d="m9.2626 15.232 1.5029-5.4828h-2.0656l1.2078-5.9804h4.0763l-1.4342 3.5919h2.7766z" stroke="#c4a000" stroke-width=".73346"/>
+ </g>
 </svg>

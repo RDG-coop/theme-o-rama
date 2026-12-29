@@ -2,11 +2,6 @@
 
 from __future__ import annotations
 
-from typing import Optional
-
-from qgis.PyQt.QtCore import QRectF, QSize, Qt
-from qgis.PyQt.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPixmap
-from qgis.PyQt.QtXml import QDomDocument
 from qgis.core import (
     QgsFeatureRenderer,
     QgsIconUtils,
@@ -15,11 +10,14 @@ from qgis.core import (
     QgsSymbolLayerUtils,
     QgsVectorLayer,
 )
+from qgis.PyQt.QtCore import QRectF, QSize, Qt
+from qgis.PyQt.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPixmap
+from qgis.PyQt.QtXml import QDomDocument
 
 from .qt_compat import qt_enum
 
 
-def _parse_style_doc(layer, style_name: str) -> Optional[QDomDocument]:
+def _parse_style_doc(layer, style_name: str) -> QDomDocument | None:
     mgr = layer.styleManager() if hasattr(layer, "styleManager") else None
     if mgr is None or not style_name or style_name not in mgr.styles():
         return None
@@ -66,7 +64,7 @@ def _apply_opacity(pm: QPixmap, opacity: float) -> QPixmap:
     return out
 
 
-def _vector_renderer_and_opacity(layer: QgsVectorLayer, style_name: str) -> tuple[Optional[object], float]:
+def _vector_renderer_and_opacity(layer: QgsVectorLayer, style_name: str) -> tuple[object | None, float]:
     mgr = layer.styleManager() if hasattr(layer, "styleManager") else None
     cur = mgr.currentStyle() if mgr is not None else ""
     if not style_name or style_name == cur or mgr is None or style_name not in mgr.styles():
@@ -79,7 +77,7 @@ def _vector_renderer_and_opacity(layer: QgsVectorLayer, style_name: str) -> tupl
     return renderer or layer.renderer(), _read_xml_opacity(doc, float(layer.opacity()))
 
 
-def _vector_pixmap(renderer, size: int, opacity: float) -> Optional[QPixmap]:
+def _vector_pixmap(renderer, size: int, opacity: float) -> QPixmap | None:
     if renderer is None or not hasattr(renderer, "legendSymbolItems"):
         return None
     items = [it for it in renderer.legendSymbolItems() if it.symbol() is not None]
@@ -134,7 +132,7 @@ def _raster_colors_and_opacity(layer: QgsRasterLayer, style_name: str) -> tuple[
     return colors, opacity
 
 
-def _raster_pixmap(colors: list[QColor], size: int, opacity: float) -> Optional[QPixmap]:
+def _raster_pixmap(colors: list[QColor], size: int, opacity: float) -> QPixmap | None:
     if not colors:
         return None
     out = QPixmap(size, size)
@@ -163,7 +161,7 @@ def style_icon_for_layer(layer, style_name: str = "", size: int = 16) -> QIcon:
     if layer is None:
         return QIcon()
 
-    pm: Optional[QPixmap] = None
+    pm: QPixmap | None = None
     opacity = float(layer.opacity()) if hasattr(layer, "opacity") else 1.0
 
     if isinstance(layer, QgsVectorLayer):

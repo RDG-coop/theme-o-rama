@@ -14,9 +14,6 @@ if str(ROOT) not in sys.path:
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from qgis.PyQt.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QPoint, QPointF, QSize, Qt, QObject, pyqtSignal  # noqa: E402
-from qgis.PyQt.QtGui import QMouseEvent, QWheelEvent  # noqa: E402
-from qgis.PyQt.QtWidgets import QApplication, QComboBox, QMainWindow, QMenu  # noqa: E402
 from qgis.core import (  # noqa: E402
     QgsApplication,
     QgsCategorizedSymbolRenderer,
@@ -30,6 +27,9 @@ from qgis.core import (  # noqa: E402
     QgsVectorLayer,
 )
 from qgis.gui import QgsDockWidget  # noqa: E402
+from qgis.PyQt.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QObject, QPoint, QPointF, QSize, Qt, pyqtSignal  # noqa: E402
+from qgis.PyQt.QtGui import QMouseEvent, QWheelEvent  # noqa: E402
+from qgis.PyQt.QtWidgets import QApplication, QComboBox, QMainWindow, QMenu, QPushButton, QToolButton  # noqa: E402
 
 from theme_organizer import layout_links, plugin, style_icons, theme_model, theme_widget  # noqa: E402
 from theme_organizer.qt_compat import qt_enum  # noqa: E402
@@ -173,9 +173,7 @@ class ThemeOrganizerTests(unittest.TestCase):
         assert theme_model.duplicate_theme("Proposed", "Overlay Mix", self.qp)
 
         # Edit Overlay Mix offline: hide Plants, switch Contours to 'Ridge Overlay'
-        assert theme_model.set_layer_in_theme(
-            "Overlay Mix", self.plants.id(), visible=False, project=self.qp
-        )
+        assert theme_model.set_layer_in_theme("Overlay Mix", self.plants.id(), visible=False, project=self.qp)
         assert theme_model.set_layer_in_theme(
             "Overlay Mix", self.contours.id(), style_name="Ridge Overlay", project=self.qp
         )
@@ -265,15 +263,28 @@ class ThemeOrganizerTests(unittest.TestCase):
 
         # Main mode widget + icons + multi-select & bulk editing
         main_w = ThemeOrganizerWidget(mode="main", project=self.qp)
-        for btn in (
-            main_w.new_btn,
-            main_w.dup_btn,
-            main_w.rename_btn,
-            main_w.del_btn,
-            main_w.bulk_invert_btn,
-            main_w.visibility_btn,
+        for act in (
+            main_w.new_act,
+            main_w.rename_act,
+            main_w.del_act,
+            main_w.bulk_invert_act,
+            main_w.visibility_act,
         ):
-            assert not btn.icon().isNull()
+            assert not act.icon().isNull()
+        assert not main_w.dup_act.icon().isNull()
+        assert main_w.dup_act.isEnabled()
+        assert isinstance(main_w.apply_btn, QPushButton)
+        assert main_w.apply_btn.icon().isNull()
+        assert main_w.apply_btn.text() == "Apply"
+        # Shrinking theme_bar exposes overflow actions cleanly in the >> extension menu
+        main_w.show()
+        main_w.theme_bar.setMaximumWidth(30)
+        QApplication.processEvents()
+        ext_btn = main_w.theme_bar.findChild(QToolButton, "qt_toolbar_ext_button")
+        assert ext_btn is not None and ext_btn.isVisible() and ext_btn.menu() is not None
+        assert any(a.text() == "Refresh" for a in ext_btn.menu().actions())
+        main_w.theme_bar.setMaximumWidth(16777215)
+        main_w.hide()
         main_w.select_theme("Existing")
         assert main_w.layouts_list.count() == 1
         assert "Sheet 1" in main_w.layouts_list.item(0).text()
@@ -663,6 +674,11 @@ class ThemeOrganizerTests(unittest.TestCase):
         pl2._toggle_main_dock(True)
         QApplication.processEvents()
         assert pl2._main_panel.layer_tree.topLevelItemCount() > 0
+        # Deleting the layout before plugin unload (as during QGIS exit) must not crash disconnect()
+        iface.layoutDesignerOpened.emit(designer)
+        QApplication.processEvents()
+        self.qp.layoutManager().removeLayout(layout)
+        QApplication.processEvents()
         pl2.unload()
         QApplication.processEvents()
         des_win.close()

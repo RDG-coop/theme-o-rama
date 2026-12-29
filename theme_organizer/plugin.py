@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import os
-from typing import Optional
 
+from qgis.core import QgsApplication
+from qgis.gui import QgsDockWidget
 from qgis.PyQt.QtCore import Qt
 from qgis.PyQt.QtGui import QIcon
 from qgis.PyQt.QtWidgets import QDockWidget, QMainWindow, QMenu
-from qgis.core import QgsApplication
-from qgis.gui import QgsDockWidget
 
 from .qt_compat import QAction, is_deleted, qt_enum
 from .theme_widget import ThemeOrganizerWidget
@@ -32,9 +31,9 @@ class ThemeOrganizerPlugin:
     def __init__(self, iface) -> None:
         self.iface = iface
         self._disposed = False
-        self._action: Optional[QAction] = None
-        self._main_dock: Optional[QgsDockWidget] = None
-        self._main_panel: Optional[ThemeOrganizerWidget] = None
+        self._action: QAction | None = None
+        self._main_dock: QgsDockWidget | None = None
+        self._main_panel: ThemeOrganizerWidget | None = None
         # Map id(designer) -> (designer, dock, panel, view_menu, toggle_action)
         self._layout_docks: dict[int, tuple] = {}
 
@@ -80,6 +79,8 @@ class ThemeOrganizerPlugin:
             ("layoutDesignerOpened", self._on_layout_designer_opened),
             ("layoutDesignerWillBeClosed", self._on_layout_designer_will_be_closed),
         ):
+            if is_deleted(self.iface):
+                break
             sig = getattr(self.iface, sig_name, None)
             if sig is not None:
                 try:
@@ -191,7 +192,7 @@ class ThemeOrganizerPlugin:
         self._layout_docks[key] = (designer, dock, panel, target_menu, toggle_act)
 
     @staticmethod
-    def _find_item_properties_dock(win: QMainWindow, exclude_dock: QDockWidget) -> Optional[QDockWidget]:
+    def _find_item_properties_dock(win: QMainWindow, exclude_dock: QDockWidget) -> QDockWidget | None:
         docks = [d for d in win.findChildren(QDockWidget) if d is not exclude_dock and not is_deleted(d)]
         for d in docks:
             if d.objectName().lower() in ("mitemdock", "itemdock", "itempropertiesdock"):
@@ -207,7 +208,7 @@ class ThemeOrganizerPlugin:
         return None
 
     @staticmethod
-    def _find_layout_panels_menu(designer) -> Optional[QMenu]:
+    def _find_layout_panels_menu(designer) -> QMenu | None:
         view_menu = None
         try:
             view_menu = designer.viewMenu()
