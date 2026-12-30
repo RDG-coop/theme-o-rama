@@ -16,8 +16,10 @@ jobs:
           python-version: "3.12"
       - name: Install ruff
         run: pip install ruff
-      - name: Lint
-        run: ruff check theme_organizer tests
+      - name: Lint and format check
+        run: |
+          ruff check theme_organizer tests
+          ruff format --check theme_organizer tests
       - name: Build and verify package zip
         run: |
           make package
@@ -30,10 +32,29 @@ jobs:
               assert all(n.startswith("theme_organizer/") for n in names), names
               assert "theme_organizer/__init__.py" in names
               assert "theme_organizer/metadata.txt" in names
-              assert not any("__pycache__" in n or n.endswith(".pyc") for n in names)
+              assert "theme_organizer/LICENSE" in names
+              assert not any("__pycache__" in n or n.endswith((".pyc", ".pyo", ".DS_Store")) for n in names), names
               cfg = configparser.ConfigParser()
               cfg.read_string(zf.read("theme_organizer/metadata.txt").decode("utf-8"))
-              for key in ("name", "qgisMinimumVersion", "version", "description", "about", "author", "repository", "tracker"):
+              for key in (
+                  "name",
+                  "qgisMinimumVersion",
+                  "qgisMaximumVersion",
+                  "supportsQt6",
+                  "version",
+                  "description",
+                  "about",
+                  "author",
+                  "email",
+                  "license",
+                  "homepage",
+                  "repository",
+                  "tracker",
+                  "category",
+                  "tags",
+                  "icon",
+                  "changelog",
+              ):
                   assert cfg["general"].get(key), f"Missing metadata key: {key}"
           print("Package verified:", zips[0])
           '

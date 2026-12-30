@@ -8,7 +8,7 @@ A QGIS plugin (`QGIS 3.34+` / PyQt5 and `QGIS 4.x` / PyQt6) for editing QGIS Map
 - **Symbology-aware layer tree:** Shows live layer & style preview swatches (single symbol, categorized/graduated/rule-based tiles, and raster gradients).
 - **Discoverable named style workflow:**
   - Choose a layer's named style or select **Add Style…** directly from its **Named Style** dropdown (creates and assigns a style offline without touching the canvas).
-  - Double-click any layer name or symbol (or right-click → **Layer Properties…**) to open Symbology Properties with that layer's active theme style pre-selected, restoring the canvas style afterward.
+  - Double-click any layer name or symbol (or right-click → **Edit Style…**) to open Symbology Properties with that layer's active theme style pre-selected, restoring the canvas style afterward.
 - **Bulk editing:** Shift/Command multi-select layers (and focus-safe row dropdowns) with Show, Hide, Toggle, Isolate, Invert, bulk named-style assignment, and Copy Selection to Other Themes.
 - **Print Layout integration:** Lists every Print Layout map frame linked to a theme (double-click to jump to it) and adds a synchronized **Theme Organizer** dock inside Print Layout Designers.
 
