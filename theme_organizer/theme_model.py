@@ -167,6 +167,7 @@ def set_layers_in_theme(
 
         lr = by_lid.get(lid)
         row_changed = False
+        chosen = style_name
         if lr is None:
             if vis is not True:
                 continue
@@ -174,9 +175,8 @@ def set_layers_in_theme(
             by_lid[lid] = lr
             ordered_lids.append(lid)
             row_changed = True
-        chosen = style_name
-        if not chosen and hasattr(lyr, "styleManager") and lyr.styleManager() is not None:
-            chosen = lyr.styleManager().currentStyle()
+            if not chosen and hasattr(lyr, "styleManager") and lyr.styleManager() is not None:
+                chosen = lyr.styleManager().currentStyle()
         if chosen and (not lr.usingCurrentStyle or lr.currentStyle != chosen):
             lr.usingCurrentStyle = True
             lr.currentStyle = chosen

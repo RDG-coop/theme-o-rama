@@ -120,7 +120,7 @@ class ThemeOrganizerWidget(QWidget):
 
     def ensure_loaded(self) -> None:
         """Populate themes and layer icons on first display when constructed with `defer_load=True`."""
-        if self._disposed or not self._needs_initial_load:
+        if self._disposed or is_deleted(self) or not self._needs_initial_load:
             return
         self._needs_initial_load = False
         self.reload_all()
@@ -129,7 +129,7 @@ class ThemeOrganizerWidget(QWidget):
 
     def showEvent(self, event) -> None:  # noqa: N802 (Qt's name)
         super().showEvent(event)
-        if self._needs_initial_load and not self._disposed:
+        if self._needs_initial_load and not self._disposed and not is_deleted(self):
             QTimer.singleShot(0, self.ensure_loaded)
 
     # ------------------------------------------------------------------
@@ -239,6 +239,7 @@ class ThemeOrganizerWidget(QWidget):
         self.map_combo.setCurrentLayout(self._layout)
         self.map_combo.setItemType(qt_enum(QgsLayoutItemRegistry, "ItemType", "LayoutMap"))
         self.map_combo.setAllowEmptyItem(False)
+        self._configure_shrinkable_combo(self.map_combo, min_chars=6)
         row1.addWidget(self.map_combo, 1)
         frame_layout.addLayout(row1)
 
@@ -340,7 +341,8 @@ class ThemeOrganizerWidget(QWidget):
         self.layer_tree.setContextMenuPolicy(qt_enum(Qt, "ContextMenuPolicy", "CustomContextMenu"))
         header = self.layer_tree.header()
         header.setSectionResizeMode(0, qt_enum(QHeaderView, "ResizeMode", "Stretch"))
-        header.setSectionResizeMode(1, qt_enum(QHeaderView, "ResizeMode", "ResizeToContents"))
+        header.setSectionResizeMode(1, qt_enum(QHeaderView, "ResizeMode", "Interactive"))
+        self.layer_tree.setColumnWidth(1, 110)
         self.layer_tree.itemChanged.connect(self._on_tree_item_changed)
         self.layer_tree.itemDoubleClicked.connect(self._on_tree_item_double_clicked)
         self.layer_tree.itemSelectionChanged.connect(self._update_bulk_controls)
@@ -499,13 +501,17 @@ class ThemeOrganizerWidget(QWidget):
                     self.frame_theme_combo.currentIndexChanged,
                     self._on_frame_theme_changed,
                 )
-            if self._layout is not None:
+            if self._layout is not None and not is_deleted(self._layout):
                 if hasattr(self._layout, "selectionChanged"):
                     self._connect(self._layout, self._layout.selectionChanged, self._sync_from_selected_layout_item)
                 if hasattr(self._layout, "itemAdded"):
                     self._connect(self._layout, self._layout.itemAdded, self._schedule_reload)
-                if hasattr(self._layout, "itemRemoved"):
-                    self._connect(self._layout, self._layout.itemRemoved, self._schedule_reload)
+                items_model_fn = getattr(self._layout, "itemsModel", None)
+                if callable(items_model_fn):
+                    items_model = items_model_fn()
+                    if items_model is not None and not is_deleted(items_model):
+                        for sig in (items_model.rowsInserted, items_model.rowsRemoved, items_model.dataChanged):
+                            self._connect(items_model, sig, self._schedule_reload)
 
     def _disconnect_style_managers(self) -> None:
         for sig, slot, mgr in self._style_mgr_conns:
@@ -570,13 +576,13 @@ class ThemeOrganizerWidget(QWidget):
     # ------------------------------------------------------------------
 
     def _schedule_reload(self, *_args) -> None:
-        if self._disposed or self._reloading:
+        if self._disposed or is_deleted(self) or self._reloading:
             return
         if not is_deleted(self._reload_timer):
             self._reload_timer.start()
 
     def _on_external_theme_changed(self, name: str) -> None:
-        if self._disposed or self._reloading:
+        if self._disposed or is_deleted(self) or self._reloading:
             return
         if name == self._selected_theme:
             self._schedule_reload()
@@ -647,6 +653,9 @@ class ThemeOrganizerWidget(QWidget):
         for name in themes:
             self.frame_theme_combo.addItem(name, name)
         idx = self.frame_theme_combo.findData(bound) if bound else 0
+        if bound and idx < 0:
+            self.frame_theme_combo.addItem(f"{bound} (missing)", bound)
+            idx = self.frame_theme_combo.findData(bound)
         self.frame_theme_combo.setCurrentIndex(max(0, idx))
         self.frame_theme_combo.setEnabled(isinstance(item, QgsLayoutItemMap))
         self.frame_theme_combo.blockSignals(False)
@@ -654,7 +663,7 @@ class ThemeOrganizerWidget(QWidget):
             self.new_for_frame_btn.setEnabled(isinstance(item, QgsLayoutItemMap))
 
     def _on_theme_combo_changed(self, _idx: int) -> None:
-        if self._disposed or self._reloading:
+        if self._disposed or is_deleted(self) or self._reloading:
             return
         self._selected_theme = self.theme_combo.currentText()
         self._sync_theme_controls()
@@ -663,7 +672,7 @@ class ThemeOrganizerWidget(QWidget):
         self._update_bulk_controls()
 
     def _on_map_combo_changed(self, item) -> None:
-        if self._disposed or self._reloading:
+        if self._disposed or is_deleted(self) or self._reloading:
             return
         self._refresh_frame_theme_combo()
         bound = layout_links.map_theme_for_item(item)
@@ -671,7 +680,13 @@ class ThemeOrganizerWidget(QWidget):
             self.select_theme(bound)
 
     def _on_frame_theme_changed(self, _idx: int) -> None:
-        if self._disposed or self._reloading or self.map_combo is None or self.frame_theme_combo is None:
+        if (
+            self._disposed
+            or is_deleted(self)
+            or self._reloading
+            or self.map_combo is None
+            or self.frame_theme_combo is None
+        ):
             return
         item = self.map_combo.currentItem()
         if not isinstance(item, QgsLayoutItemMap):
@@ -683,7 +698,13 @@ class ThemeOrganizerWidget(QWidget):
         self._rebuild_layouts_list()
 
     def _sync_from_selected_layout_item(self, *_args) -> None:
-        if self._disposed or self._layout is None or self.map_combo is None:
+        if (
+            self._disposed
+            or is_deleted(self)
+            or self._layout is None
+            or is_deleted(self._layout)
+            or self.map_combo is None
+        ):
             return
         selected = [it for it in self._layout.selectedLayoutItems() if isinstance(it, QgsLayoutItemMap)]
         if selected:
@@ -762,7 +783,7 @@ class ThemeOrganizerWidget(QWidget):
         return self.filtered_layer_ids()
 
     def _update_bulk_controls(self) -> None:
-        if self._disposed:
+        if self._disposed or is_deleted(self):
             return
         sel = self.selected_layer_ids()
         has_theme = bool(self._selected_theme)
@@ -800,7 +821,7 @@ class ThemeOrganizerWidget(QWidget):
                 self._expanded_groups[path] = expanded
 
     def _restore_scroll(self, value: int) -> None:
-        if self._disposed or is_deleted(self.layer_tree):
+        if self._disposed or is_deleted(self) or is_deleted(self.layer_tree):
             return
         vbar = self.layer_tree.verticalScrollBar()
         if vbar is not None and not is_deleted(vbar):
@@ -828,6 +849,7 @@ class ThemeOrganizerWidget(QWidget):
         self, lyr, entry: theme_model.ThemeLayerEntry, theme_name: str, row: QTreeWidgetItem
     ) -> _NoWheelComboBox:
         combo = _NoWheelComboBox(self.layer_tree)
+        self._configure_shrinkable_combo(combo, min_chars=6)
         # Keep focus on layer_tree so Qt's item-view never treats combo focus as ClearAndSelect on one row.
         combo.setFocusPolicy(qt_enum(Qt, "FocusPolicy", "NoFocus"))
         if entry.available_styles:
@@ -969,7 +991,7 @@ class ThemeOrganizerWidget(QWidget):
         self._update_bulk_controls()
 
     def _on_tree_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
-        if self._disposed or self._reloading or column != 0 or not self._selected_theme:
+        if self._disposed or is_deleted(self) or self._reloading or column != 0 or not self._selected_theme:
             return
         # Ignore DecorationRole/FontRole/ToolTipRole updates and never call item.setData() or
         # tree.clear() synchronously inside QTreeWidgetItem::setData(), or Qt C++ crashes on
@@ -1130,7 +1152,8 @@ class ThemeOrganizerWidget(QWidget):
             layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
         finally:
             self._reloading = False
-        self._schedule_tree_sync(rebuild=multi_selected)
+        vis_filtered = str(self.filter_vis_combo.currentData() or "all") != "all"
+        self._schedule_tree_sync(rebuild=(multi_selected or vis_filtered))
 
     # ------------------------------------------------------------------
     # Bulk visibility & style actions
@@ -1218,7 +1241,10 @@ class ThemeOrganizerWidget(QWidget):
         menu.addAction(
             _theme_icon("mActionInvertSelection.svg"), "Invert Visibility (Filtered)", self.invert_filtered
         )
-        exec_compat(menu, global_pos)
+        try:
+            exec_compat(menu, global_pos)
+        finally:
+            menu.deleteLater()
 
     def show_selected(self) -> None:
         self._set_selected_visible(True)
@@ -1236,15 +1262,23 @@ class ThemeOrganizerWidget(QWidget):
         if not self._selected_theme or not sel:
             return
         updates = {lid: (visible, None) for lid in sel}
-        theme_model.set_layers_in_theme(self._selected_theme, updates, self._project)
-        self._refresh_after_theme_edit()
+        self._reloading = True
+        try:
+            theme_model.set_layers_in_theme(self._selected_theme, updates, self._project)
+            self._refresh_after_theme_edit()
+        finally:
+            self._reloading = False
 
     def toggle_selected(self) -> None:
         sel = self.selected_layer_ids()
         if not self._selected_theme or not sel:
             return
-        theme_model.invert_layers_in_theme(self._selected_theme, sel, self._project)
-        self._refresh_after_theme_edit()
+        self._reloading = True
+        try:
+            theme_model.invert_layers_in_theme(self._selected_theme, sel, self._project)
+            self._refresh_after_theme_edit()
+        finally:
+            self._reloading = False
 
     def isolate_selected(self) -> None:
         """Show only the selected layers in the active theme, hiding all other project layers."""
@@ -1253,30 +1287,46 @@ class ThemeOrganizerWidget(QWidget):
             return
         all_entries = theme_model.theme_layer_entries(self._selected_theme, self._project)
         updates = {e.layer_id: (e.layer_id in sel, None) for e in all_entries}
-        theme_model.set_layers_in_theme(self._selected_theme, updates, self._project)
-        self._refresh_after_theme_edit()
+        self._reloading = True
+        try:
+            theme_model.set_layers_in_theme(self._selected_theme, updates, self._project)
+            self._refresh_after_theme_edit()
+        finally:
+            self._reloading = False
 
     def set_all_filtered_visible(self, visible: bool) -> None:
         lids = self.filtered_layer_ids()
         if not self._selected_theme or not lids:
             return
         updates = {lid: (visible, None) for lid in lids}
-        theme_model.set_layers_in_theme(self._selected_theme, updates, self._project)
-        self._refresh_after_theme_edit()
+        self._reloading = True
+        try:
+            theme_model.set_layers_in_theme(self._selected_theme, updates, self._project)
+            self._refresh_after_theme_edit()
+        finally:
+            self._reloading = False
 
     def invert_filtered(self) -> None:
         """Invert visibility of all currently filtered layers in the selected theme."""
         lids = self.filtered_layer_ids()
         if not self._selected_theme or not lids:
             return
-        theme_model.invert_layers_in_theme(self._selected_theme, lids, self._project)
-        self._refresh_after_theme_edit()
+        self._reloading = True
+        try:
+            theme_model.invert_layers_in_theme(self._selected_theme, lids, self._project)
+            self._refresh_after_theme_edit()
+        finally:
+            self._reloading = False
 
     def _apply_style_to_layers(self, layer_ids: list[str], style_name: str) -> None:
         if not self._selected_theme or not layer_ids or not style_name:
             return
-        if theme_model.bulk_set_style(self._selected_theme, layer_ids, style_name, project=self._project):
-            self._refresh_after_theme_edit()
+        self._reloading = True
+        try:
+            if theme_model.bulk_set_style(self._selected_theme, layer_ids, style_name, project=self._project):
+                self._refresh_after_theme_edit()
+        finally:
+            self._reloading = False
 
     def _bulk_apply_style(self) -> None:
         style_name = self.bulk_style_combo.currentText()
@@ -1297,16 +1347,20 @@ class ThemeOrganizerWidget(QWidget):
                 st = _combo_style_name(combo)
                 if st:
                     source_by_lid[lid] = st
-        added = theme_model.add_named_style_to_layers(
-            layer_ids, clean, source_by_lid=source_by_lid, project=self._project
-        )
-        if self._selected_theme:
-            theme_model.bulk_set_style(self._selected_theme, layer_ids, clean, project=self._project)
-        self._refresh_after_theme_edit()
+        self._reloading = True
+        try:
+            added = theme_model.add_named_style_to_layers(
+                layer_ids, clean, source_by_lid=source_by_lid, project=self._project
+            )
+            if self._selected_theme:
+                theme_model.bulk_set_style(self._selected_theme, layer_ids, clean, project=self._project)
+            self._refresh_after_theme_edit()
+        finally:
+            self._reloading = False
         return added
 
     def _prompt_add_named_style(self, _checked: bool = False, *, targets: list[str] | None = None) -> None:
-        if self._disposed:
+        if self._disposed or is_deleted(self):
             return
         if targets is None:
             targets = self._style_target_layer_ids(fallback_filtered=True)
@@ -1342,7 +1396,7 @@ class ThemeOrganizerWidget(QWidget):
 
     def _open_layer_properties(self, layer_id: str) -> None:
         """Open Layer Properties with the theme's named style pre-selected, restoring canvas afterward."""
-        if self._disposed or self.iface is None or not hasattr(self.iface, "showLayerProperties"):
+        if self._disposed or is_deleted(self) or self.iface is None or not hasattr(self.iface, "showLayerProperties"):
             return
         lyr = self._project.mapLayer(layer_id)
         if lyr is None:
@@ -1363,7 +1417,7 @@ class ThemeOrganizerWidget(QWidget):
         try:
             self.iface.showLayerProperties(lyr, "mOptsPage_Style")
         finally:
-            if not self._disposed and not is_deleted(lyr):
+            if not is_deleted(lyr):
                 mgr2 = lyr.styleManager() if hasattr(lyr, "styleManager") else None
                 if switched and mgr2 is not None and prev_style and prev_style in mgr2.styles():
                     self._reloading = True
@@ -1372,7 +1426,7 @@ class ThemeOrganizerWidget(QWidget):
                     finally:
                         self._reloading = False
 
-        if self._disposed:
+        if self._disposed or is_deleted(self):
             return
         if self._selected_theme:
             layout_links.refresh_layouts_for_theme(self._selected_theme, self._project)
@@ -1387,34 +1441,42 @@ class ThemeOrganizerWidget(QWidget):
             return
 
         dlg = QDialog(self)
-        dlg.setWindowTitle("Copy Selection to Themes")
-        v = QVBoxLayout(dlg)
-        v.addWidget(QLabel(f"Copy {len(sel)} selected layer(s) from '{self._selected_theme}' to:"))
-        lst = QListWidget(dlg)
-        check_flag = qt_enum(Qt, "ItemFlag", "ItemIsUserCheckable")
-        enabled_flag = qt_enum(Qt, "ItemFlag", "ItemIsEnabled")
-        unchecked = qt_enum(Qt, "CheckState", "Unchecked")
-        checked = qt_enum(Qt, "CheckState", "Checked")
-        for t in others:
-            it = QListWidgetItem(t, lst)
-            it.setFlags(enabled_flag | check_flag)
-            it.setCheckState(unchecked)
-        v.addWidget(lst)
-        ok_cancel = qt_enum(QDialogButtonBox, "StandardButton", "Ok") | qt_enum(
-            QDialogButtonBox, "StandardButton", "Cancel"
-        )
-        btns = QDialogButtonBox(ok_cancel, dlg)
-        btns.accepted.connect(dlg.accept)
-        btns.rejected.connect(dlg.reject)
-        v.addWidget(btns)
+        try:
+            dlg.setWindowTitle("Copy Selection to Themes")
+            v = QVBoxLayout(dlg)
+            v.addWidget(QLabel(f"Copy {len(sel)} selected layer(s) from '{self._selected_theme}' to:"))
+            lst = QListWidget(dlg)
+            check_flag = qt_enum(Qt, "ItemFlag", "ItemIsUserCheckable")
+            enabled_flag = qt_enum(Qt, "ItemFlag", "ItemIsEnabled")
+            unchecked = qt_enum(Qt, "CheckState", "Unchecked")
+            checked = qt_enum(Qt, "CheckState", "Checked")
+            for t in others:
+                it = QListWidgetItem(t, lst)
+                it.setFlags(enabled_flag | check_flag)
+                it.setCheckState(unchecked)
+            v.addWidget(lst)
+            ok_cancel = qt_enum(QDialogButtonBox, "StandardButton", "Ok") | qt_enum(
+                QDialogButtonBox, "StandardButton", "Cancel"
+            )
+            btns = QDialogButtonBox(ok_cancel, dlg)
+            btns.accepted.connect(dlg.accept)
+            btns.rejected.connect(dlg.reject)
+            v.addWidget(btns)
 
-        accepted = qt_enum(QDialog, "DialogCode", "Accepted")
-        if exec_compat(dlg) != accepted:
-            return
-        targets = [lst.item(i).text() for i in range(lst.count()) if lst.item(i).checkState() == checked]
+            accepted = qt_enum(QDialog, "DialogCode", "Accepted")
+            if exec_compat(dlg) != accepted:
+                return
+            targets = [lst.item(i).text() for i in range(lst.count()) if lst.item(i).checkState() == checked]
+        finally:
+            dlg.deleteLater()
         if targets and theme_model.push_layers_to_themes(self._selected_theme, targets, sel, self._project):
-            for t in targets:
-                layout_links.refresh_layouts_for_theme(t, self._project)
+            self._reloading = True
+            try:
+                for t in targets:
+                    layout_links.refresh_layouts_for_theme(t, self._project)
+                self._rebuild_layouts_list()
+            finally:
+                self._reloading = False
 
     # ------------------------------------------------------------------
     # Layouts cross-reference
@@ -1498,11 +1560,15 @@ class ThemeOrganizerWidget(QWidget):
         if not name:
             return
         model = self._canvas_tree_model()
-        ok = (
-            theme_model.create_blank_theme(name, self._project)
-            if blank
-            else theme_model.create_theme_from_canvas(name, self._project, model=model)
-        )
+        self._reloading = True
+        try:
+            ok = (
+                theme_model.create_blank_theme(name, self._project)
+                if blank
+                else theme_model.create_theme_from_canvas(name, self._project, model=model)
+            )
+        finally:
+            self._reloading = False
         if ok:
             self._selected_theme = name
             self.reload_all()
@@ -1516,8 +1582,14 @@ class ThemeOrganizerWidget(QWidget):
         name = self._ask_new_name("New Map Theme", "Theme name for this map frame:")
         if not name:
             return
-        if theme_model.create_theme_from_canvas(name, self._project, model=self._canvas_tree_model()):
-            layout_links.assign_theme_to_map_item(item, name)
+        self._reloading = True
+        try:
+            ok = theme_model.create_theme_from_canvas(name, self._project, model=self._canvas_tree_model())
+            if ok:
+                layout_links.assign_theme_to_map_item(item, name)
+        finally:
+            self._reloading = False
+        if ok:
             self._selected_theme = name
             self.reload_all()
 
@@ -1526,7 +1598,14 @@ class ThemeOrganizerWidget(QWidget):
         if not src:
             return
         name = self._ask_new_name("Duplicate Map Theme", "New theme name:", f"{src} Copy")
-        if name and theme_model.duplicate_theme(src, name, self._project):
+        if not name:
+            return
+        self._reloading = True
+        try:
+            ok = theme_model.duplicate_theme(src, name, self._project)
+        finally:
+            self._reloading = False
+        if ok:
             self._selected_theme = name
             self.reload_all()
 
@@ -1535,8 +1614,16 @@ class ThemeOrganizerWidget(QWidget):
         if not old:
             return
         new = self._ask_new_name("Rename Map Theme", "New name:", old)
-        if new and theme_model.rename_theme(old, new, self._project):
-            layout_links.rename_theme_in_layouts(old, new, self._project)
+        if not new:
+            return
+        self._reloading = True
+        try:
+            ok = theme_model.rename_theme(old, new, self._project)
+            if ok:
+                layout_links.rename_theme_in_layouts(old, new, self._project)
+        finally:
+            self._reloading = False
+        if ok:
             self._selected_theme = new
             self.reload_all()
 
@@ -1552,7 +1639,12 @@ class ThemeOrganizerWidget(QWidget):
         no = qt_enum(QMessageBox, "StandardButton", "No")
         if QMessageBox.question(self, "Delete Map Theme", msg, yes | no, no) != yes:
             return
-        if theme_model.delete_theme(name, self._project):
+        self._reloading = True
+        try:
+            ok = theme_model.delete_theme(name, self._project)
+        finally:
+            self._reloading = False
+        if ok:
             self._selected_theme = ""
             self.reload_all()
 

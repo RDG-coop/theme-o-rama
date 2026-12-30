@@ -17,7 +17,8 @@ from qgis.core import (
     QgsVectorLayer,
 )
 from qgis.PyQt.QtCore import QRectF, QSize, Qt
-from qgis.PyQt.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPixmap
+from qgis.PyQt.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPalette, QPixmap
+from qgis.PyQt.QtWidgets import QApplication
 from qgis.PyQt.QtXml import QDomDocument
 
 from .qt_compat import qt_enum
@@ -187,7 +188,12 @@ def _raster_pixmap(colors: list[QColor], size: int, opacity: float) -> QPixmap |
             for i, col in enumerate(colors):
                 grad.setColorAt(i / n, col)
             p.fillRect(rect, grad)
-        p.setPen(QColor(90, 90, 90, 180))
+        border = QColor(128, 128, 128, 160)
+        app = QApplication.instance()
+        if app is not None:
+            border = QColor(app.palette().color(qt_enum(QPalette, "ColorRole", "Mid")))
+            border.setAlpha(180)
+        p.setPen(border)
         p.drawRect(rect)
     finally:
         p.end()

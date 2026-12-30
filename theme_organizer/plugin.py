@@ -101,10 +101,11 @@ class ThemeOrganizerPlugin:
                 self._main_dock.setWidget(None)
             except RuntimeError:
                 pass
-            try:
-                self.iface.removeDockWidget(self._main_dock)
-            except RuntimeError:
-                pass
+            if not is_deleted(self.iface):
+                try:
+                    self.iface.removeDockWidget(self._main_dock)
+                except RuntimeError:
+                    pass
             if not is_deleted(self._main_dock):
                 self._main_dock.deleteLater()
         self._main_dock = None
@@ -116,16 +117,25 @@ class ThemeOrganizerPlugin:
                 self._main_panel.deleteLater()
             self._main_panel = None
 
-        if self._action is not None:
+        if self._action is not None and not is_deleted(self._action):
             try:
-                self.iface.removePluginMenu(self.PLUGIN_NAME, self._action)
+                self._action.triggered.disconnect(self._toggle_main_dock)
+            except (TypeError, RuntimeError):
+                pass
+            if not is_deleted(self.iface):
+                try:
+                    self.iface.removePluginMenu(self.PLUGIN_NAME, self._action)
+                except RuntimeError:
+                    pass
+                try:
+                    self.iface.removeToolBarIcon(self._action)
+                except RuntimeError:
+                    pass
+            try:
+                self._action.deleteLater()
             except RuntimeError:
                 pass
-            try:
-                self.iface.removeToolBarIcon(self._action)
-            except RuntimeError:
-                pass
-            self._action = None
+        self._action = None
 
     def _toggle_main_dock(self, checked: bool) -> None:
         if self._disposed or self._main_dock is None or is_deleted(self._main_dock):
@@ -232,18 +242,27 @@ class ThemeOrganizerPlugin:
         designer, dock, panel, view_menu, toggle_act = entry
         if panel is not None and not is_deleted(panel):
             panel.cleanup()
-        if view_menu is not None and not is_deleted(view_menu) and toggle_act is not None:
+        if (
+            view_menu is not None
+            and not is_deleted(view_menu)
+            and toggle_act is not None
+            and not is_deleted(toggle_act)
+        ):
             try:
                 view_menu.removeAction(toggle_act)
             except RuntimeError:
                 pass
-        if designer is not None and not is_deleted(designer) and dock is not None and not is_deleted(dock):
+        if dock is not None and not is_deleted(dock):
             try:
                 dock.hide()
                 dock.setWidget(None)
-                designer.removeDockWidget(dock)
             except RuntimeError:
                 pass
+            if designer is not None and not is_deleted(designer):
+                try:
+                    designer.removeDockWidget(dock)
+                except RuntimeError:
+                    pass
         if panel is not None and not is_deleted(panel):
             panel.setParent(None)
             panel.deleteLater()

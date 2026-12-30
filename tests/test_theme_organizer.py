@@ -41,12 +41,18 @@ from theme_organizer.theme_widget import ThemeOrganizerWidget  # noqa: E402
 _QGS_APP = None
 
 
+def _shutdown_qgis():
+    if _QGS_APP is not None:
+        _QGS_APP.processEvents()
+        _QGS_APP.exitQgis()
+
+
 def _ensure_qgis():
     global _QGS_APP
     if QgsApplication.instance() is None:
         _QGS_APP = QgsApplication([], False)
         _QGS_APP.initQgis()
-        atexit.register(_QGS_APP.exitQgis)
+        atexit.register(_shutdown_qgis)
     return QgsApplication.instance()
 
 
@@ -702,6 +708,46 @@ class ThemeOrganizerTests(unittest.TestCase):
 
         main_w.cleanup()
         layout_w.cleanup()
+        main_w.deleteLater()
+        layout_w.deleteLater()
+        QApplication.processEvents()
+
+    def test_bulk_visibility_preserves_named_style_and_items_model_sync(self):
+        lyr = QgsVectorLayer("Point?crs=EPSG:4326", "Styled", "memory")
+        lyr.styleManager().addStyleFromLayer("Alt")
+        lyr.styleManager().setCurrentStyle("default")
+        self.qp.addMapLayer(lyr)
+
+        theme_model.create_blank_theme("T", self.qp)
+        theme_model.set_layer_in_theme("T", lyr.id(), visible=True, style_name="Alt", project=self.qp)
+        # Updating visibility with style_name=None must preserve existing "Alt" style
+        theme_model.set_layers_in_theme("T", {lyr.id(): (True, None)}, self.qp)
+        entries = {e.layer_id: e for e in theme_model.theme_layer_entries("T", self.qp)}
+        self.assertEqual(entries[lyr.id()].style_name, "Alt")
+
+        # Removing a layout map item via itemsModel updates layouts_list via _schedule_reload
+        layout = QgsPrintLayout(self.qp)
+        layout.initializeDefaults()
+        layout.setName("AuditLayout")
+        m1 = QgsLayoutItemMap(layout)
+        m1.setFollowVisibilityPreset(True)
+        m1.setFollowVisibilityPresetName("T")
+        layout.addLayoutItem(m1)
+        self.qp.layoutManager().addLayout(layout)
+
+        w = ThemeOrganizerWidget(mode="layout", layout=layout, project=self.qp)
+        try:
+            w.select_theme("T")
+            self.assertEqual(w.layouts_group.title(), "Used in Layouts (1)")
+            layout.removeLayoutItem(m1)
+            self.assertTrue(w._reload_timer.isActive())
+            w._reload_timer.stop()
+            w.reload_all()
+            self.assertEqual(w.layouts_group.title(), "Used in Layouts (0)")
+        finally:
+            w.cleanup()
+            w.deleteLater()
+            QApplication.processEvents()
 
     def test_plugin_lifecycle_and_designer_docking(self):
         main_win = QMainWindow()
