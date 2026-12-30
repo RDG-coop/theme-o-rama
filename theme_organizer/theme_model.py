@@ -80,38 +80,36 @@ def _sync_record_group_state(
 ) -> bool:
     """Keep group check/expand metadata synced with visible layers in `dst`.
 
-    Returns True when `checkedGroupNodes()` changed relative to `src`.
+    Returns True when group check metadata changed relative to `src`.
     """
-    group_changed = False
-    if src.hasCheckedStateInfo():
-        visible_lids = {lr.layer().id() for lr in dst.layerRecords() if lr.layer() is not None}
-        old_checked = set(src.checkedGroupNodes())
-        new_checked: set[str] = set()
+    visible_lids = {lr.layer().id() for lr in dst.layerRecords() if lr.layer() is not None}
+    old_checked = set(src.checkedGroupNodes()) if src.hasCheckedStateInfo() else set()
+    new_checked: set[str] = set()
 
-        def walk_groups(node: QgsLayerTreeGroup, path: tuple[str, ...]) -> tuple[bool, bool]:
-            has_any = False
-            has_vis = False
-            for child in node.children():
-                if isinstance(child, QgsLayerTreeGroup):
-                    c_any, c_vis = walk_groups(child, path + (child.name(),))
-                    has_any = has_any or c_any
-                    has_vis = has_vis or c_vis
-                elif isinstance(child, QgsLayerTreeLayer):
-                    lyr = child.layer()
-                    if lyr is not None:
-                        has_any = True
-                        if lyr.id() in visible_lids:
-                            has_vis = True
-            if path:
-                group_key = "/".join(path)
-                if has_vis or (not has_any and group_key in old_checked):
-                    new_checked.add(group_key)
-            return has_any, has_vis
+    def walk_groups(node: QgsLayerTreeGroup, path: tuple[str, ...]) -> tuple[bool, bool]:
+        has_any = False
+        has_vis = False
+        for child in node.children():
+            if isinstance(child, QgsLayerTreeGroup):
+                c_any, c_vis = walk_groups(child, path + (child.name(),))
+                has_any = has_any or c_any
+                has_vis = has_vis or c_vis
+            elif isinstance(child, QgsLayerTreeLayer):
+                lyr = child.layer()
+                if lyr is not None:
+                    has_any = True
+                    if lyr.id() in visible_lids:
+                        has_vis = True
+        if path:
+            group_key = "/".join(path)
+            if has_vis or (not has_any and group_key in old_checked):
+                new_checked.add(group_key)
+        return has_any, has_vis
 
-        walk_groups(project.layerTreeRoot(), ())
-        group_changed = new_checked != old_checked
-        dst.setHasCheckedStateInfo(True)
-        dst.setCheckedGroupNodes(new_checked)
+    walk_groups(project.layerTreeRoot(), ())
+    group_changed = (not src.hasCheckedStateInfo()) or (new_checked != old_checked)
+    dst.setHasCheckedStateInfo(True)
+    dst.setCheckedGroupNodes(new_checked)
     if src.hasExpandedStateInfo():
         dst.setHasExpandedStateInfo(True)
         dst.setExpandedGroupNodes(src.expandedGroupNodes())
@@ -291,6 +289,8 @@ def create_blank_theme(theme_name: str, project: QgsProject | None = None) -> bo
     if not theme_name or themes.hasMapTheme(theme_name):
         return False
     rec = QgsMapThemeCollection.MapThemeRecord()
+    rec.setHasCheckedStateInfo(True)
+    rec.setCheckedGroupNodes(set())
     themes.insert(theme_name, rec)
     return bool(themes.hasMapTheme(theme_name))
 

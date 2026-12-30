@@ -5,6 +5,7 @@ from __future__ import annotations
 import atexit
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -22,13 +23,15 @@ from qgis.core import (  # noqa: E402
     QgsMarkerSymbol,
     QgsPrintLayout,
     QgsProject,
+    QgsRasterLayer,
+    QgsRasterSingleColorRenderer,
     QgsRendererCategory,
     QgsSingleSymbolRenderer,
     QgsVectorLayer,
 )
 from qgis.gui import QgsDockWidget  # noqa: E402
 from qgis.PyQt.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QObject, QPoint, QPointF, QSize, Qt, pyqtSignal  # noqa: E402
-from qgis.PyQt.QtGui import QMouseEvent, QWheelEvent  # noqa: E402
+from qgis.PyQt.QtGui import QColor, QMouseEvent, QWheelEvent  # noqa: E402
 from qgis.PyQt.QtWidgets import QApplication, QComboBox, QMainWindow, QMenu, QPushButton, QToolButton  # noqa: E402
 
 from theme_organizer import layout_links, plugin, style_icons, theme_model, theme_widget  # noqa: E402
@@ -244,6 +247,41 @@ class ThemeOrganizerTests(unittest.TestCase):
         assert theme_model.delete_theme("Hidden Group", self.qp)
         assert theme_model.delete_theme("Empty", self.qp)
 
+        # Blank themes initialize group check metadata so Apply unchecks non-empty groups too
+        g_phase.setItemVisibilityChecked(True)
+        assert theme_model.create_blank_theme("ReallyEmpty", self.qp)
+        assert self.qp.mapThemeCollection().mapThemeState("ReallyEmpty").hasCheckedStateInfo() is True
+        assert theme_model.apply_theme_to_canvas("ReallyEmpty", project=self.qp)
+        assert g_phase.itemVisibilityChecked() is False
+        assert theme_model.delete_theme("ReallyEmpty", self.qp)
+
+        # Inactive raster styles (singlebandgray opacity & singlecolor) render distinct preview icons
+        with tempfile.NamedTemporaryFile(suffix=".asc", mode="w", delete=False) as tf:
+            tf.write("ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\n1 2\n3 4\n")
+            asc_path = tf.name
+        try:
+            rl = QgsRasterLayer(asc_path, "dem")
+            assert rl.isValid()
+            rmgr = rl.styleManager()
+            rl.renderer().setOpacity(0.25)
+            rmgr.addStyleFromLayer("FadedGray")
+            rl.setRenderer(QgsRasterSingleColorRenderer(rl.dataProvider(), 1, QColor("#336699")))
+            rmgr.addStyleFromLayer("BlueSolid")
+            assert rmgr.currentStyle() == "default"
+
+            def _rast_png(st_name: str) -> bytes:
+                ba = QByteArray()
+                buf = QBuffer(ba)
+                buf.open(qt_enum(QIODevice, "OpenModeFlag", "WriteOnly"))
+                style_icons.style_icon_for_layer(rl, st_name).pixmap(QSize(16, 16)).save(buf, "PNG")
+                return bytes(ba)
+
+            gray_px = _rast_png("FadedGray")
+            blue_px = _rast_png("BlueSolid")
+            assert gray_px and blue_px and gray_px != blue_px
+        finally:
+            os.remove(asc_path)
+
     def test_layout_links_and_widget_modes(self):
         assert theme_model.create_theme_from_canvas("Existing", self.qp)
         assert theme_model.create_theme_from_canvas("Proposed", self.qp)
@@ -286,6 +324,8 @@ class ThemeOrganizerTests(unittest.TestCase):
         main_w.theme_bar.setMaximumWidth(16777215)
         main_w.hide()
         main_w.select_theme("Existing")
+        assert main_w.layer_tree.headerItem().text(1) == "Style"
+        assert not main_w.layer_tree.headerItem().icon(1).isNull()
         assert main_w.layouts_list.count() == 1
         assert "Sheet 1" in main_w.layouts_list.item(0).text()
 
@@ -472,6 +512,20 @@ class ThemeOrganizerTests(unittest.TestCase):
         assert prop_iface.shown_properties == [(self.contours, "mOptsPage_Style", "Permit Plan")]
         assert self.contours.styleManager().currentStyle() == "Ridge Default"
 
+        # If user adds/activates another style inside Layer Properties, canvas still restores prev_style
+        orig_show = prop_iface.showLayerProperties
+
+        def _switch_inside_props(lyr, page=""):
+            orig_show(lyr, page)
+            lyr.styleManager().addStyleFromLayer("TempInsideProps")
+            lyr.styleManager().setCurrentStyle("TempInsideProps")
+
+        prop_iface.showLayerProperties = _switch_inside_props
+        prop_w._open_layer_properties(self.contours.id())
+        assert self.contours.styleManager().currentStyle() == "Ridge Default"
+        self.contours.styleManager().removeStyle("TempInsideProps")
+        prop_iface.showLayerProperties = orig_show
+
         prop_w.cleanup()
         prop_win.deleteLater()
 
@@ -497,6 +551,24 @@ class ThemeOrganizerTests(unittest.TestCase):
         assert opened_ctx == [self.contours.id()]
         assert contours_item.isSelected() is True
         main_w._open_tree_context_menu = orig_ctx
+
+        # Inspect context menu actions: "Edit Style…" label & no icon on "Set Named Style on Selected"
+        seen_menus = []
+        orig_exec = theme_widget.exec_compat
+        theme_widget.exec_compat = lambda menu, *_a: seen_menus.append(
+            [(a.text(), a.icon().isNull()) for a in menu.actions() if a.text()]
+        )
+        try:
+            main_w._open_tree_context_menu(
+                combo.mapToGlobal(combo.rect().center()), clicked_layer_id=self.contours.id()
+            )
+        finally:
+            theme_widget.exec_compat = orig_exec
+        assert len(seen_menus) == 1
+        menu_items = dict(seen_menus[0])
+        assert "Edit Style…" in menu_items
+        assert "Layer Properties…" not in menu_items
+        assert menu_items["Set Named Style on Selected"] is True
 
         # Verify scroll position is preserved across rebuilds
         main_w.layer_tree.setFixedHeight(45)

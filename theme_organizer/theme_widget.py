@@ -328,7 +328,10 @@ class ThemeOrganizerWidget(QWidget):
     def _build_layer_tree(self, root: QVBoxLayout) -> None:
         self.layer_tree = QTreeWidget(self)
         self.layer_tree.setColumnCount(2)
-        self.layer_tree.setHeaderLabels(["Layer", "Named Style"])
+        self.layer_tree.setHeaderLabels(["Layer", "Style"])
+        header_item = self.layer_tree.headerItem()
+        if header_item is not None:
+            header_item.setIcon(1, _theme_icon("propertyicons/stylepreset.svg", "mActionStyleManager.svg"))
         self.layer_tree.setSelectionMode(qt_enum(QAbstractItemView, "SelectionMode", "ExtendedSelection"))
         self.layer_tree.setSelectionBehavior(qt_enum(QAbstractItemView, "SelectionBehavior", "SelectRows"))
         self.layer_tree.setUniformRowHeights(False)
@@ -1195,7 +1198,7 @@ class ThemeOrganizerWidget(QWidget):
             )
             styles = self._available_styles_for(sel)
             if styles:
-                style_sub = menu.addMenu(_theme_icon("symbologyEdit.svg"), "Set Named Style on Selected")
+                style_sub = menu.addMenu("Set Named Style on Selected")
                 for st in styles:
                     style_sub.addAction(st, lambda _=False, s=st: self._apply_style_to_layers(sel, s))
             menu.addAction(
@@ -1207,7 +1210,7 @@ class ThemeOrganizerWidget(QWidget):
             if target_lid:
                 prop_act = menu.addAction(
                     _theme_icon("symbologyEdit.svg"),
-                    "Layer Properties…",
+                    "Edit Style…",
                     lambda _=False, lid=target_lid: self._open_layer_properties(lid),
                 )
                 prop_act.setEnabled(self.iface is not None and hasattr(self.iface, "showLayerProperties"))
@@ -1362,13 +1365,7 @@ class ThemeOrganizerWidget(QWidget):
         finally:
             if not self._disposed and not is_deleted(lyr):
                 mgr2 = lyr.styleManager() if hasattr(lyr, "styleManager") else None
-                if (
-                    switched
-                    and mgr2 is not None
-                    and prev_style
-                    and prev_style in mgr2.styles()
-                    and mgr2.currentStyle() == theme_style
-                ):
+                if switched and mgr2 is not None and prev_style and prev_style in mgr2.styles():
                     self._reloading = True
                     try:
                         mgr2.setCurrentStyle(prev_style)

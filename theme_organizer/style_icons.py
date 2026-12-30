@@ -5,8 +5,14 @@ from __future__ import annotations
 from qgis.core import (
     QgsFeatureRenderer,
     QgsIconUtils,
+    QgsMultiBandColorRenderer,
+    QgsPalettedRasterRenderer,
+    QgsRasterContourRenderer,
     QgsRasterLayer,
+    QgsRasterSingleColorRenderer,
     QgsReadWriteContext,
+    QgsSingleBandGrayRenderer,
+    QgsSingleBandPseudoColorRenderer,
     QgsSymbolLayerUtils,
     QgsVectorLayer,
 )
@@ -15,6 +21,15 @@ from qgis.PyQt.QtGui import QColor, QIcon, QLinearGradient, QPainter, QPixmap
 from qgis.PyQt.QtXml import QDomDocument
 
 from .qt_compat import qt_enum
+
+_RASTER_RENDERER_CLASSES = {
+    "singlebandgray": QgsSingleBandGrayRenderer,
+    "singlebandpseudocolor": QgsSingleBandPseudoColorRenderer,
+    "paletted": QgsPalettedRasterRenderer,
+    "multibandcolor": QgsMultiBandColorRenderer,
+    "singlecolor": QgsRasterSingleColorRenderer,
+    "contour": QgsRasterContourRenderer,
+}
 
 
 def _parse_style_doc(layer, style_name: str) -> QDomDocument | None:
@@ -41,12 +56,14 @@ def _read_xml_opacity(doc: QDomDocument, fallback: float = 1.0) -> float:
             return max(0.0, min(1.0, float(op_el.text())))
         except ValueError:
             pass
-    rr = root.firstChildElement("rasterrenderer")
-    if not rr.isNull() and rr.hasAttribute("opacity"):
-        try:
-            return max(0.0, min(1.0, float(rr.attribute("opacity"))))
-        except ValueError:
-            pass
+    rr_nodes = doc.elementsByTagName("rasterrenderer")
+    if rr_nodes.count() > 0:
+        rr = rr_nodes.at(0).toElement()
+        if rr.hasAttribute("opacity"):
+            try:
+                return max(0.0, min(1.0, float(rr.attribute("opacity"))))
+            except ValueError:
+                pass
     return fallback
 
 
@@ -104,22 +121,43 @@ def _vector_pixmap(renderer, size: int, opacity: float) -> QPixmap | None:
     return out
 
 
+def _colors_from_raster_renderer(rr) -> list[QColor]:
+    if rr is None:
+        return []
+    colors: list[QColor] = []
+    if hasattr(rr, "legendSymbologyItems"):
+        for _label, color in rr.legendSymbologyItems():
+            if isinstance(color, QColor) and color.isValid():
+                colors.append(color)
+    if not colors and hasattr(rr, "color"):
+        c = rr.color()
+        if isinstance(c, QColor) and c.isValid():
+            colors.append(c)
+    return colors
+
+
 def _raster_colors_and_opacity(layer: QgsRasterLayer, style_name: str) -> tuple[list[QColor], float]:
     mgr = layer.styleManager() if hasattr(layer, "styleManager") else None
     cur = mgr.currentStyle() if mgr is not None else ""
     if not style_name or style_name == cur or mgr is None or style_name not in mgr.styles():
         rr = layer.renderer()
-        colors: list[QColor] = []
-        if rr is not None and hasattr(rr, "legendSymbologyItems"):
-            for _label, color in rr.legendSymbologyItems():
-                if isinstance(color, QColor) and color.isValid():
-                    colors.append(color)
-        return colors, float(layer.opacity())
+        return _colors_from_raster_renderer(rr), float(layer.opacity())
 
     doc = _parse_style_doc(layer, style_name)
     if doc is None:
         return [], float(layer.opacity())
     opacity = _read_xml_opacity(doc, float(layer.opacity()))
+    rr_nodes = doc.elementsByTagName("rasterrenderer")
+    if rr_nodes.count() > 0:
+        rr_el = rr_nodes.at(0).toElement()
+        cls = _RASTER_RENDERER_CLASSES.get(rr_el.attribute("type"))
+        if cls is not None:
+            rr = cls.create(rr_el, layer.dataProvider())
+            if rr is not None:
+                if hasattr(rr, "opacity"):
+                    opacity = max(0.0, min(1.0, float(rr.opacity())))
+                return _colors_from_raster_renderer(rr), opacity
+
     colors = []
     nodes = doc.elementsByTagName("item")
     for i in range(nodes.count()):
