@@ -5,7 +5,7 @@ qgisMaximumVersion=4.99
 supportsQt6=True
 description=Edit QGIS Map Themes and named layer styles offline, audit layout usage, and manage themes inside Print Layouts.
 about=Manage layer visibility and per-layer named styles across QGIS Map Themes without altering the active map canvas, inspect which Print Layout map frames use each theme, create named styles offline, and edit themes directly from the Print Layout Designer.
-version=0.1.1
+version=0.1.2
 author=Regenerative Design Group
 email=baswein@gmail.com
 homepage=https://github.com/RDG-coop/theme-organizer
@@ -18,6 +18,8 @@ tags=map themes,themes,styles,print layout,composer
 icon=icons/icon.svg
 license=GPL-3.0-or-later
 changelog=
+  0.1.2: 
+  -Small tweaks
   0.1.1:
   - Fix the top bar so the icons are cleaner and make more sense.
   - Fix min width.
