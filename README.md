@@ -7,9 +7,9 @@ A QGIS plugin (`QGIS 3.34+` / PyQt5 and `QGIS 4.x` / PyQt6) for editing QGIS Map
 - **Offline Map Theme editing:** Toggle layer visibility (including tri-state layer groups), switch per-layer named styles, and sync `checkedGroupNodes` without altering the active main map canvas until you click **Apply**.
 - **Symbology-aware layer tree:** Shows live layer & style preview swatches (single symbol, categorized/graduated/rule-based tiles, and raster gradients).
 - **Discoverable named style workflow:**
-  - Choose a layer's named style or select **Add Style…** directly from its **Named Style** dropdown (creates and assigns a style offline without touching the canvas).
+  - Choose a layer's named style or select **Add Style…** directly from its **Style** dropdown (creates and assigns a style offline without touching the canvas).
   - Double-click any layer name or symbol (or right-click → **Edit Style…**) to open Symbology Properties with that layer's active theme style pre-selected, restoring the canvas style afterward.
-- **Bulk editing:** Shift/Command multi-select layers (and focus-safe row dropdowns) with Show, Hide, Toggle, Isolate, Invert, bulk named-style assignment, and Copy Selection to Other Themes.
+- **Bulk editing:** Shift/Command multi-select layers (and focus-safe row dropdowns) with **Show**, **Hide**, **Toggle**, **Isolate**, **Invert**, **Visibility** menu actions, bulk named-style assignment (**Apply Style** / **New Style…**), and **To Themes…** (copy selected layers to other themes).
 - **Print Layout integration:** Lists every Print Layout map frame linked to a theme (double-click to jump to it) and adds a synchronized **Theme Organizer** dock inside Print Layout Designers.
 
 ## Installation
@@ -26,15 +26,10 @@ A QGIS plugin (`QGIS 3.34+` / PyQt5 and `QGIS 4.x` / PyQt6) for editing QGIS Map
 ## Development
 
 ```bash
-# Run headless tests against QGIS 4.x
-make test PYTHON=/Applications/QGIS-final-4_4_0.app/Contents/MacOS/python
-
-# Run headless tests against QGIS 3.44 (macOS bundle wrapper workaround for space in path)
-PYTHONHOME="/Applications/QGIS 3-44.app/Contents/Frameworks" \
-  make test PYTHON="/Applications/QGIS 3-44.app/Contents/MacOS/python3.12"
-
-# Lint and package distributable ZIP into dist/
 make lint
+make test       # QGIS 4
+make test-qgis3 # QGIS 3.44
+make test-all   # QGIS 4 and QGIS 3.44
 make package
 ```
 
