@@ -8,4 +8,4 @@ select = ["E", "F", "W", "I", "B", "UP"]
 ignore = ["E741", "B008", "UP007"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["theme_organizer"]
+known-first-party = ["theme_o_rama"]

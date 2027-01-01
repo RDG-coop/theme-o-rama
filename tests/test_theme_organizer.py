@@ -1,4 +1,4 @@
-"""Headless PyQGIS tests for Theme Organizer (QGIS 3.34+ / Qt5 and 4.x / Qt6)."""
+"""Headless PyQGIS tests for Theme-o-Rama (QGIS 3.34+ / Qt5 and 4.x / Qt6)."""
 
 from __future__ import annotations
 
@@ -34,9 +34,9 @@ from qgis.PyQt.QtCore import QBuffer, QByteArray, QEvent, QIODevice, QObject, QP
 from qgis.PyQt.QtGui import QColor, QMouseEvent, QWheelEvent  # noqa: E402
 from qgis.PyQt.QtWidgets import QApplication, QComboBox, QMainWindow, QMenu, QPushButton, QToolButton  # noqa: E402
 
-from theme_organizer import layout_links, plugin, style_icons, theme_model, theme_widget  # noqa: E402
-from theme_organizer.qt_compat import qt_enum  # noqa: E402
-from theme_organizer.theme_widget import ThemeOrganizerWidget  # noqa: E402
+from theme_o_rama import layout_links, plugin, style_icons, theme_model, theme_widget  # noqa: E402
+from theme_o_rama.qt_compat import qt_enum  # noqa: E402
+from theme_o_rama.theme_widget import ThemeOrganizerWidget  # noqa: E402
 
 _QGS_APP = None
 
@@ -767,7 +767,7 @@ class ThemeOrganizerTests(unittest.TestCase):
         des_win.addDockWidget(qt_enum(Qt, "DockWidgetArea", "RightDockWidgetArea"), item_dock)
         designer = _FakeDesigner(layout, des_win)
 
-        pl = plugin.ThemeOrganizerPlugin(iface)
+        pl = plugin.ThemeORamaPlugin(iface)
         pl.initGui()
         assert len(iface.toolbar_actions) == 1
         assert pl._main_dock is not None
@@ -787,7 +787,7 @@ class ThemeOrganizerTests(unittest.TestCase):
         assert iface.toolbar_actions == []
 
         # Simulate in-place upgrade reload (`unload` -> immediate `initGui` -> show -> `unload`)
-        pl2 = plugin.ThemeOrganizerPlugin(iface)
+        pl2 = plugin.ThemeORamaPlugin(iface)
         pl2.initGui()
         pl2._toggle_main_dock(True)
         QApplication.processEvents()

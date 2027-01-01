@@ -18,24 +18,24 @@ jobs:
         run: pip install ruff
       - name: Lint and format check
         run: |
-          ruff check theme_organizer tests
-          ruff format --check theme_organizer tests
+          ruff check theme_o_rama tests
+          ruff format --check theme_o_rama tests
       - name: Build and verify package zip
         run: |
           make package
           python3 -c '
           import configparser, pathlib, zipfile
-          zips = list(pathlib.Path("dist").glob("theme_organizer-*.zip"))
+          zips = list(pathlib.Path("dist").glob("theme_o_rama-*.zip"))
           assert len(zips) == 1, zips
           with zipfile.ZipFile(zips[0]) as zf:
               names = zf.namelist()
-              assert all(n.startswith("theme_organizer/") for n in names), names
-              assert "theme_organizer/__init__.py" in names
-              assert "theme_organizer/metadata.txt" in names
-              assert "theme_organizer/LICENSE" in names
+              assert all(n.startswith("theme_o_rama/") for n in names), names
+              assert "theme_o_rama/__init__.py" in names
+              assert "theme_o_rama/metadata.txt" in names
+              assert "theme_o_rama/LICENSE" in names
               assert not any("__pycache__" in n or n.endswith((".pyc", ".pyo", ".DS_Store")) for n in names), names
               cfg = configparser.ConfigParser()
-              cfg.read_string(zf.read("theme_organizer/metadata.txt").decode("utf-8"))
+              cfg.read_string(zf.read("theme_o_rama/metadata.txt").decode("utf-8"))
               for key in (
                   "name",
                   "qgisMinimumVersion",

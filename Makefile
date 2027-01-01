@@ -1,4 +1,4 @@
-PLUGIN_NAME := theme_organizer
+PLUGIN_NAME := theme_o_rama
 VERSION := $(shell sed -n 's/^version=//p' $(PLUGIN_NAME)/metadata.txt | head -n 1)
 ZIP_NAME := $(PLUGIN_NAME)-$(VERSION).zip
 PYTHON ?= $(firstword $(wildcard /Applications/QGIS-final-*.app/Contents/MacOS/python /Applications/QGIS.app/Contents/MacOS/python))
@@ -21,12 +21,12 @@ test-qgis3:
 test-all: test test-qgis3
 
 lint:
-	ruff check theme_organizer tests
-	ruff format --check theme_organizer tests
+	ruff check theme_o_rama tests
+	ruff format --check theme_o_rama tests
 
 format:
-	ruff check --fix theme_organizer tests
-	ruff format theme_organizer tests
+	ruff check --fix theme_o_rama tests
+	ruff format theme_o_rama tests
 
 package:
 	mkdir -p dist

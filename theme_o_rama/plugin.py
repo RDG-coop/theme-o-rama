@@ -1,4 +1,4 @@
-"""QGIS plugin entry managing Main Window and Print Layout Designer Theme Organizer docks."""
+"""QGIS plugin entry managing Main Window and Print Layout Designer Theme-o-Rama docks."""
 
 from __future__ import annotations
 
@@ -23,10 +23,10 @@ def _plugin_icon() -> QIcon:
     return QgsApplication.getThemeIcon("mActionShowAllLayers.svg")
 
 
-class ThemeOrganizerPlugin:
-    """QGIS plugin adding Theme Organizer docks to the Main Window and Print Layout Designers."""
+class ThemeORamaPlugin:
+    """QGIS plugin adding Theme-o-Rama docks to the Main Window and Print Layout Designers."""
 
-    PLUGIN_NAME = "Theme Organizer"
+    PLUGIN_NAME = "Theme-o-Rama"
 
     def __init__(self, iface) -> None:
         self.iface = iface
@@ -43,7 +43,7 @@ class ThemeOrganizerPlugin:
         icon = _plugin_icon()
         self._action = QAction(icon, self.PLUGIN_NAME, self.iface.mainWindow())
         self._action.setCheckable(True)
-        self._action.setToolTip("Show/Hide Theme Organizer panel")
+        self._action.setToolTip("Show/Hide Theme-o-Rama panel")
         self._action.triggered.connect(self._toggle_main_dock)
 
         self.iface.addPluginToMenu(self.PLUGIN_NAME, self._action)
@@ -51,7 +51,7 @@ class ThemeOrganizerPlugin:
 
         self._main_panel = ThemeOrganizerWidget(mode="main", iface=self.iface, defer_load=True)
         self._main_dock = QgsDockWidget(self.PLUGIN_NAME, self.iface.mainWindow())
-        self._main_dock.setObjectName("ThemeOrganizerMainDock")
+        self._main_dock.setObjectName("ThemeORamaMainDock")
         left = qt_enum(Qt, "DockWidgetArea", "LeftDockWidgetArea")
         right = qt_enum(Qt, "DockWidgetArea", "RightDockWidgetArea")
         bottom = qt_enum(Qt, "DockWidgetArea", "BottomDockWidgetArea")
@@ -177,7 +177,7 @@ class ThemeOrganizerPlugin:
             layout=designer.layout(),
         )
         dock = QgsDockWidget(self.PLUGIN_NAME, win)
-        dock.setObjectName("ThemeOrganizerLayoutDock")
+        dock.setObjectName("ThemeORamaLayoutDock")
         left = qt_enum(Qt, "DockWidgetArea", "LeftDockWidgetArea")
         right = qt_enum(Qt, "DockWidgetArea", "RightDockWidgetArea")
         bottom = qt_enum(Qt, "DockWidgetArea", "BottomDockWidgetArea")
